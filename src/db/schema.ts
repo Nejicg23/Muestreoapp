@@ -149,7 +149,7 @@ export const auditModifications = pgTable(
     'audit_modifications',
     {
         id: uuid('id').defaultRandom().primaryKey(),
-        sessionId: uuid('session_id').references(() => inventorySessions.id, { onDelete: 'cascade' }),
+        sessionId: uuid('session_id').references(() => inventorySessions.id, { onDelete: 'set null' }),
         userId: varchar('user_id', { length: 100 }).notNull(),
         userRole: varchar('user_role', { length: 30 }).notNull(), // 'admin' | 'auditor' | 'operator'
         actionType: varchar('action_type', { length: 50 }).notNull(), // 'recount_adjustment', 'cost_updated', 'factor_updated', 'novelty_reported', 'cross_check_requested'

@@ -10,7 +10,7 @@ import {
   appUsers,
   auditModifications,
 } from '@/db/schema';
-import { getCurrentUser } from '@/lib/auth';
+import { requireServerAuth } from '@/lib/auth';
 import { logLegalModification } from '@/lib/audit';
 import { sql, eq } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
@@ -32,13 +32,14 @@ export async function executeTotalSystemWipeAction(payload: {
   reason: string;
 }): Promise<SystemWipeResult> {
   try {
-    const user = await getCurrentUser();
-    if (!user || user.role !== 'admin') {
+    const auth = await requireServerAuth(['admin']);
+    if (!auth.ok) {
       return {
         success: false,
         error: 'Permiso denegado: Solo el Administrador principal puede ejecutar el borrado total del sistema.',
       };
     }
+    const user = auth.user;
 
     const cleanConfirmation = payload.confirmationText?.trim().toUpperCase();
     if (cleanConfirmation !== 'BORRAR TODO') {
@@ -137,8 +138,15 @@ export async function initializeOnboardingDatabaseAction(
   payload: OnboardingInitPayload
 ): Promise<OnboardingInitResult> {
   try {
-    const user = await getCurrentUser();
-    const effectiveUser = user?.fullName || payload.createdBy || 'Administrador';
+    const auth = await requireServerAuth(['admin']);
+    if (!auth.ok) {
+      return {
+        success: false,
+        error: 'Permiso denegado: Solo un Administrador puede inicializar la base de datos de onboarding.',
+      };
+    }
+    const user = auth.user;
+    const effectiveUser = user.fullName || user.username;
 
     if (!payload.items || payload.items.length === 0) {
       return {
@@ -187,8 +195,8 @@ export async function initializeOnboardingDatabaseAction(
     // 3. Registrar en bitácora legal
     await logLegalModification({
       sessionId: newSession.id,
-      userId: effectiveUser,
-      userRole: user?.role || 'admin',
+      userId: user.username,
+      userRole: user.role,
       actionType: 'onboarding_database_initialization',
       entityType: 'inventory_sessions',
       entityId: newSession.id,

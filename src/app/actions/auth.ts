@@ -88,7 +88,7 @@ export async function changeUserPasswordAction(
     await logLegalModification({
       userId: `${current.fullName} (@${current.username})`,
       userRole: current.role,
-      actionType: 'recount_adjustment',
+      actionType: 'security_password_changed',
       entityType: 'system',
       entityId: userId,
       itemSku: `@${res.username}`,
@@ -112,7 +112,7 @@ export async function unlockUserAccountAction(
     await logLegalModification({
       userId: `${current.fullName} (@${current.username})`,
       userRole: current.role,
-      actionType: 'recount_adjustment',
+      actionType: 'security_account_unlocked',
       entityType: 'system',
       entityId: userId,
       itemSku: `@${res.username}`,

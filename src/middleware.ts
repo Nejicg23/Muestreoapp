@@ -21,27 +21,56 @@ async function hmacSha256Base64Url(key: string, data: string): Promise<string> {
 
 const COOKIE_NAME = 'stocksync_session';
 
-function getSessionSecret(): string {
+function getSessionSecret(): string | null {
   const secret = process.env.SESSION_SECRET || process.env.AUTH_SECRET;
-  if (!secret) {
-    return 'stocksync_secure_prod_fallback_secret_98fbc12a9e3d4827ac';
+  if (!secret || secret.trim().length < 16) {
+    if (process.env.NODE_ENV === 'production') {
+      return null;
+    }
+    return 'dev_only_local_stocksync_secret_do_not_use_in_prod';
   }
-  return secret;
+  return secret.trim();
+}
+
+function timingSafeEqualStrings(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
 }
 
 async function verifyTokenInMiddleware(
   token: string
-): Promise<{ id: string; username: string; role: string } | null> {
+): Promise<{ id: string; username: string; role: string; exp?: number } | null> {
   try {
-    const [data, signature] = token.split('.');
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [data, signature] = parts;
     if (!data || !signature) return null;
 
     const secret = getSessionSecret();
-    const expectedSig = await hmacSha256Base64Url(secret, data);
-    if (signature !== expectedSig) return null;
+    if (!secret) return null;
 
-    const json = atob(data.replace(/-/g, '+').replace(/_/g, '/'));
-    return JSON.parse(json);
+    const expectedSig = await hmacSha256Base64Url(secret, data);
+    if (!timingSafeEqualStrings(signature, expectedSig)) return null;
+
+    const normalized = data.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+    const binaryStr = atob(padded);
+    const bytes = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i++) {
+      bytes[i] = binaryStr.charCodeAt(i);
+    }
+    const json = new TextDecoder('utf-8').decode(bytes);
+    const parsed = JSON.parse(json) as { id?: string; username?: string; role?: string; exp?: number };
+
+    if (!parsed?.id || !parsed?.username || !parsed?.role) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof parsed.exp !== 'number' || nowSec >= parsed.exp) return null;
+
+    return { id: parsed.id, username: parsed.username, role: parsed.role, exp: parsed.exp };
   } catch {
     return null;
   }
@@ -53,9 +82,10 @@ async function verifyPublicShareInMiddleware(
 ): Promise<boolean> {
   if (!sessionId || !key) return false;
   const secret = getSessionSecret();
+  if (!secret) return false;
   const full = await hmacSha256Base64Url(secret, `public_report_v1:${sessionId}`);
   const expected = full.slice(0, 24);
-  return key === expected;
+  return timingSafeEqualStrings(key, expected);
 }
 
 export async function middleware(request: NextRequest) {
@@ -114,8 +144,8 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(new URL('/login', request.url));
   }
 
-  // Rutas de Admin solo para admins
-  if (pathname.startsWith('/admin') && session.role !== 'admin') {
+  // Rutas de Admin y Onboarding solo para admins
+  if ((pathname.startsWith('/admin') || pathname.startsWith('/onboarding')) && session.role !== 'admin') {
     return NextResponse.redirect(new URL('/', request.url));
   }
 

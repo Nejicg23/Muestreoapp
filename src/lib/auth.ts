@@ -6,16 +6,33 @@ import { appUsers } from '@/db/schema';
 import { eq, desc, sql } from 'drizzle-orm';
 
 export const COOKIE_NAME = 'stocksync_session';
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 días
 
 export function getSessionSecret(): string {
   const secret = process.env.SESSION_SECRET || process.env.AUTH_SECRET;
-  if (!secret) {
+  if (!secret || secret.trim().length < 16) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(
+        '[SEGURIDAD CRÍTICA] SESSION_SECRET o AUTH_SECRET no está configurado (mínimo 16 caracteres) en producción.'
+      );
+    }
     console.warn(
-      '⚠️ [AVISO DE SEGURIDAD] SESSION_SECRET no configurado. Usando clave de respaldo predeterminada.'
+      '⚠️ [DEV] SESSION_SECRET no configurado. Usando secreto temporal exclusivo para desarrollo local.'
     );
-    return 'stocksync_secure_prod_fallback_secret_98fbc12a9e3d4827ac';
+    return 'dev_only_local_stocksync_secret_do_not_use_in_prod';
   }
-  return secret;
+  return secret.trim();
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) {
+    // Ejecutar comparación dummy para mantener tiempo constante
+    crypto.timingSafeEqual(bufA, bufA);
+    return false;
+  }
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 const MAX_FAILED_ATTEMPTS = 5;
@@ -30,6 +47,8 @@ export interface UserSession {
   fullName: string;
   role: 'admin' | 'auditor' | 'operator';
   createdAt?: string;
+  iat?: number;
+  exp?: number;
 }
 
 // Genera un hash criptográfico seguro PBKDF2
@@ -37,9 +56,15 @@ export function hashPassword(password: string, salt: string): string {
   return crypto.pbkdf2Sync(password, salt, 10000, 64, 'sha512').toString('hex');
 }
 
-// Token firmado con HMAC SHA-256
+// Token firmado con HMAC SHA-256 con expiración explícita
 export function signSessionPayload(payload: UserSession): string {
-  const data = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const enriched: UserSession = {
+    ...payload,
+    iat: nowSec,
+    exp: nowSec + SESSION_TTL_SECONDS,
+  };
+  const data = Buffer.from(JSON.stringify(enriched)).toString('base64url');
   const secret = getSessionSecret();
   const signature = crypto.createHmac('sha256', secret).update(data).digest('base64url');
   return `${data}.${signature}`;
@@ -55,24 +80,39 @@ export function generatePublicReportToken(sessionId: string): string {
     .slice(0, 24);
 }
 
-// Verifica el token público de un informe compartido
+// Verifica el token público de un informe compartido en tiempo constante
 export function verifyPublicReportToken(sessionId: string, token?: string | null): boolean {
   if (!sessionId || !token) return false;
-  const expected = generatePublicReportToken(sessionId);
-  return token === expected;
+  try {
+    const expected = generatePublicReportToken(sessionId);
+    return timingSafeEqualStr(token, expected);
+  } catch {
+    return false;
+  }
 }
 
 export function verifySessionToken(token: string): UserSession | null {
   try {
-    const [data, signature] = token.split('.');
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [data, signature] = parts;
     if (!data || !signature) return null;
 
     const secret = getSessionSecret();
     const expectedSig = crypto.createHmac('sha256', secret).update(data).digest('base64url');
-    if (signature !== expectedSig) return null;
+    if (!timingSafeEqualStr(signature, expectedSig)) return null;
 
     const json = Buffer.from(data, 'base64url').toString('utf8');
-    return JSON.parse(json) as UserSession;
+    const parsed = JSON.parse(json) as UserSession;
+    if (!parsed?.id || !parsed?.username || !parsed?.role) return null;
+
+    // Validar expiración del token si viene presente (o exigirla para tokens firmados)
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof parsed.exp !== 'number' || nowSec >= parsed.exp) {
+      return null;
+    }
+
+    return parsed;
   } catch {
     return null;
   }
@@ -108,9 +148,12 @@ export async function ensureUsersTableInitialized() {
       ALTER TABLE app_users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
     `);
 
-    // Comprobar si ya existen usuarios; si está vacía, inicializar los roles iniciales
+    // Comprobar si ya existen usuarios; solo sembrar usuarios demo fuera de producción o si ALLOW_DEFAULT_SEED=true
     const existing = await db.select().from(appUsers).limit(1);
-    if (existing.length === 0) {
+    const allowDefaultSeed =
+      process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEFAULT_SEED === 'true';
+
+    if (existing.length === 0 && allowDefaultSeed) {
       const defaultUsers = [
         {
           username: 'admin',
@@ -145,6 +188,10 @@ export async function ensureUsersTableInitialized() {
           failedAttempts: 0,
         });
       }
+    } else if (existing.length === 0) {
+      console.warn(
+        '⚠️ [SEGURIDAD] La tabla app_users está vacía en producción. Crea un administrador inicial o define temporalmente ALLOW_DEFAULT_SEED=true para inicializar.'
+      );
     }
     isInitialized = true;
   } catch (err) {
@@ -152,7 +199,7 @@ export async function ensureUsersTableInitialized() {
   }
 }
 
-// Obtener usuario actualmente autenticado desde la cookie
+// Obtener usuario actualmente autenticado desde la cookie, validando vigencia y estado activo en BD
 export async function getCurrentUser(): Promise<UserSession | null> {
   try {
     const cookieStore = await cookies();
@@ -162,10 +209,57 @@ export async function getCurrentUser(): Promise<UserSession | null> {
     const session = verifySessionToken(token);
     if (!session) return null;
 
-    return session;
+    // Revalidar en BD que el usuario siga activo y obtener su rol/nombre vigente
+    const [dbUser] = await db
+      .select({
+        id: appUsers.id,
+        username: appUsers.username,
+        fullName: appUsers.fullName,
+        role: appUsers.role,
+        isActive: appUsers.isActive,
+      })
+      .from(appUsers)
+      .where(eq(appUsers.id, session.id))
+      .limit(1);
+
+    if (!dbUser || !dbUser.isActive) {
+      return null;
+    }
+
+    return {
+      id: dbUser.id,
+      username: dbUser.username,
+      fullName: dbUser.fullName,
+      role: dbUser.role as 'admin' | 'auditor' | 'operator',
+      iat: session.iat,
+      exp: session.exp,
+    };
   } catch {
     return null;
   }
+}
+
+// Helper fail-closed para Server Actions: valida sesión y roles sin redirección
+export async function requireServerAuth(
+  allowedRoles?: Array<'admin' | 'auditor' | 'operator'>
+): Promise<
+  | { ok: true; user: UserSession }
+  | { ok: false; error: string }
+> {
+  const user = await getCurrentUser();
+  if (!user) {
+    return {
+      ok: false,
+      error: 'No autorizado. Tu sesión expiró o no has iniciado sesión.',
+    };
+  }
+  if (allowedRoles && !allowedRoles.includes(user.role)) {
+    return {
+      ok: false,
+      error: 'Permiso denegado. No cuentas con el rol necesario para realizar esta operación.',
+    };
+  }
+  return { ok: true, user };
 }
 
 // Exigir usuario autenticado en páginas de servidor (redirige a /login si no hay sesión)
@@ -241,7 +335,7 @@ export async function loginUser(username: string, pass: string) {
   }
 
   const calculatedHash = hashPassword(pass, user.salt);
-  if (calculatedHash !== user.passwordHash) {
+  if (!timingSafeEqualStr(calculatedHash, user.passwordHash)) {
     // Si el bloqueo anterior ya expiró, reiniciar contador a 1; si no, incrementar
     const previousAttempts =
       user.lockedUntil && new Date(user.lockedUntil).getTime() <= now

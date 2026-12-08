@@ -1,6 +1,23 @@
 import { db } from '@/db';
 import { auditModifications } from '@/db/schema';
 import { desc, eq, sql } from 'drizzle-orm';
+import { headers } from 'next/headers';
+
+async function resolveClientIp(): Promise<string> {
+  try {
+    const hdrs = await headers();
+    const forwarded = hdrs.get('x-forwarded-for');
+    if (forwarded) {
+      const firstIp = forwarded.split(',')[0]?.trim();
+      if (firstIp) return firstIp.slice(0, 45);
+    }
+    const realIp = hdrs.get('x-real-ip')?.trim();
+    if (realIp) return realIp.slice(0, 45);
+  } catch {
+    // Fuera de contexto de request HTTP (ej. scripts CLI)
+  }
+  return 'unknown';
+}
 
 let isTableReady = false;
 
@@ -10,7 +27,7 @@ export async function ensureAuditModificationsTable() {
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS audit_modifications (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        session_id UUID REFERENCES inventory_sessions(id) ON DELETE CASCADE,
+        session_id UUID REFERENCES inventory_sessions(id) ON DELETE SET NULL,
         user_id VARCHAR(100) NOT NULL,
         user_role VARCHAR(30) NOT NULL,
         action_type VARCHAR(50) NOT NULL,
@@ -43,7 +60,9 @@ export interface LegalModificationPayload {
     | 'cross_check_requested'
     | 'session_closed'
     | 'system_wipe'
-    | 'onboarding_database_initialization';
+    | 'onboarding_database_initialization'
+    | 'security_password_changed'
+    | 'security_account_unlocked';
   entityType: 'inventory_counts' | 'inventory_items' | 'inventory_novelties' | 'inventory_sessions' | 'system';
   entityId: string;
   itemSku?: string;
@@ -58,6 +77,7 @@ export interface LegalModificationPayload {
 export async function logLegalModification(payload: LegalModificationPayload) {
   try {
     await ensureAuditModificationsTable();
+    const clientIp = payload.ipAddress || (await resolveClientIp());
     const [record] = await db
       .insert(auditModifications)
       .values({
@@ -72,7 +92,7 @@ export async function logLegalModification(payload: LegalModificationPayload) {
         previousValue: payload.previousValue,
         newValue: payload.newValue,
         reason: payload.reason,
-        ipAddress: payload.ipAddress || '127.0.0.1',
+        ipAddress: clientIp,
       })
       .returning();
     return { success: true, record };

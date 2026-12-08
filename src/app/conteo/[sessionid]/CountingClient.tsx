@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import { compressAndConvertToBase64 } from '@/lib/image-helper';
 import { useInventorySync } from '@/hooks/useInventorySync';
-import { calculateBreakdown, formatStockBreakdown } from '@/lib/inventory-consolidator';
+import { calculateBreakdown, computeEffectiveItemCount, formatStockBreakdown } from '@/lib/inventory-consolidator';
 import {
   recordDirectCount,
   recordDirectNovelty,
@@ -313,15 +313,13 @@ export default function CountingClient({
         return matchName || matchSku || matchInternal || matchBarcode;
       })
       .map((item) => {
-        // Calcular incidencias y estado en vivo para este ítem
+        // Calcular incidencias y estado en vivo para este ítem (respetando precedencia de reconteos)
         const itemCounts = recentCounts.filter((c) => c.itemId === item.id);
-        const totalCounted = itemCounts.reduce(
-          (acc, c) => acc + (Number(c.countedQuantity) || 0),
-          0
-        );
+        const totalCounted = computeEffectiveItemCount(itemCounts, item.packQuantity).total;
         const stock = Number(item.systemStock) || 0;
-        const diff = totalCounted > 0 ? totalCounted - stock : 0;
-        const hasDiscrepancy = totalCounted > 0 && Math.abs(diff) > 0.001;
+        const hasCounts = itemCounts.length > 0;
+        const diff = hasCounts ? totalCounted - stock : 0;
+        const hasDiscrepancy = hasCounts && Math.abs(diff) > 0.001;
         const systemBreakdown = formatStockBreakdown(stock, item.packQuantity);
 
         const incidences: { text: string; severity: 'warning' | 'info' | 'danger' }[] = [];
@@ -1134,7 +1132,7 @@ export default function CountingClient({
                       type="button"
                       onClick={() => {
                         const curCounts = recentCounts.filter((c) => c.itemId === selectedItem.id);
-                        const totalCounts = curCounts.reduce((acc, c) => acc + (Number(c.countedQuantity) || 0), 0);
+                        const totalCounts = computeEffectiveItemCount(curCounts, selectedItem.packQuantity).total;
                         const curBreakdown = formatStockBreakdown(totalCounts, selectedItem.packQuantity);
                         setRecountPacks(curBreakdown.packs);
                         setRecountLoose(curBreakdown.loose);

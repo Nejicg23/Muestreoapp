@@ -9,7 +9,7 @@ import {
 } from '@/db/schema';
 import { eq, desc, sql } from 'drizzle-orm';
 import { logLegalModification } from '@/lib/audit';
-import { getCurrentUser, generatePublicReportToken } from '@/lib/auth';
+import { requireServerAuth, generatePublicReportToken } from '@/lib/auth';
 import crypto from 'crypto';
 
 export interface QuickCountItemInput {
@@ -48,6 +48,11 @@ export interface QuickInventoryPayload {
 
 export async function getExistingSessionsForQuickAudit() {
   try {
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
+      return { success: false, error: auth.error, sessions: [] };
+    }
+
     const sessions = await db
       .select({
         id: inventorySessions.id,
@@ -66,6 +71,11 @@ export async function getExistingSessionsForQuickAudit() {
 
 export async function getItemsBySession(sessionId: string) {
   try {
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
+      return { success: false, error: auth.error, items: [] };
+    }
+
     const items = await db
       .select({
         id: inventoryItems.id,
@@ -93,9 +103,24 @@ export async function getItemsBySession(sessionId: string) {
 // Procesa y asienta formalmente el Inventario Rápido con Trazabilidad Legal
 export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) {
   try {
-    const user = await getCurrentUser();
-    const effectiveUser = user?.fullName || payload.operatorName || 'Operador Móvil';
-    const effectiveRole = user?.role || 'operator';
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
+      return { success: false, error: auth.error };
+    }
+    const user = auth.user;
+    const effectiveUser = user.fullName || user.username;
+    const effectiveRole = user.role;
+
+    // Verificar si la sesión origen está abierta antes de permitir actualizar ítems de referencia
+    let canUpdateSourceSession = false;
+    if (payload.sourceSessionId) {
+      const [sourceSession] = await db
+        .select({ status: inventorySessions.status })
+        .from(inventorySessions)
+        .where(eq(inventorySessions.id, payload.sourceSessionId))
+        .limit(1);
+      canUpdateSourceSession = !!sourceSession && sourceSession.status !== 'closed';
+    }
 
     if (!payload.items || payload.items.length === 0) {
       return { success: false, error: 'Debes seleccionar al menos un ítem para realizar el inventario rápido.' };
@@ -193,8 +218,12 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
         isRecount: false,
       });
 
-      // Si el ítem original en la base maestra no tenía costo, vencimiento o imagen, actualizarlo
-      if (itemInput.originalItemId && (Number(unitCostVal) > 0 || itemInput.batchNumber || itemInput.expirationDate || itemInput.imageUrl)) {
+      // Actualizar ítem original SOLO si la sesión origen sigue abierta (respetando inmutabilidad de sesiones selladas)
+      if (
+        canUpdateSourceSession &&
+        itemInput.originalItemId &&
+        (Number(unitCostVal) > 0 || itemInput.batchNumber || itemInput.expirationDate || itemInput.imageUrl)
+      ) {
         await db.update(inventoryItems).set({
           rawCost: Number(rawCostVal) > 0 ? rawCostVal : undefined,
           unitCostCalculated: Number(unitCostVal) > 0 ? unitCostVal : undefined,

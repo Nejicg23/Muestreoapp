@@ -1,4 +1,4 @@
-import { getSessionDetails } from '@/app/actions/sync';
+import { loadSessionDetailsInternal } from '@/lib/session-data';
 import { verifyPublicReportToken } from '@/lib/auth';
 import ReportClient from '@/app/sesion/[sessionid]/reporte/ReportClient';
 import { ShieldAlert, AlertCircle } from 'lucide-react';
@@ -33,8 +33,8 @@ export default async function PublicSharedReportPage({
     );
   }
 
-  // Obtener datos consolidados en vivo desde Supabase PostgreSQL
-  const result = await getSessionDetails(sessionid);
+  // Obtener datos consolidados en vivo desde Supabase PostgreSQL (solo tras verificar firma HMAC)
+  const result = await loadSessionDetailsInternal(sessionid);
 
   if (!result.success || !result.data) {
     return (

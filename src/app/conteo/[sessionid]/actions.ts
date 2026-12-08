@@ -8,9 +8,25 @@ import {
   inventorySessions,
 } from '@/db/schema';
 import { eq, and, desc } from 'drizzle-orm';
-import { calculateBreakdown } from '@/lib/inventory-consolidator';
+import { calculateBreakdown, computeEffectiveItemCount } from '@/lib/inventory-consolidator';
 import { logLegalModification } from '@/lib/audit';
-import { getCurrentUser } from '@/lib/auth';
+import { requireServerAuth } from '@/lib/auth';
+
+async function assertSessionOpen(sessionId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const [session] = await db
+    .select({ id: inventorySessions.id, status: inventorySessions.status })
+    .from(inventorySessions)
+    .where(eq(inventorySessions.id, sessionId))
+    .limit(1);
+
+  if (!session) {
+    return { ok: false, error: 'Sesión de inventario no encontrada.' };
+  }
+  if (session.status === 'closed') {
+    return { ok: false, error: 'La sesión está cerrada y sellada. No se permiten modificaciones.' };
+  }
+  return { ok: true };
+}
 
 // 1. REGISTRO DE CONTEO FÍSICO REGULAR (OPERADOR)
 export async function recordDirectCount(payload: {
@@ -27,6 +43,23 @@ export async function recordDirectCount(payload: {
   expirationDate?: string | null;
 }) {
   try {
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
+      return { success: false, error: auth.error };
+    }
+
+    const sessionCheck = await assertSessionOpen(payload.sessionId);
+    if (!sessionCheck.ok) {
+      return { success: false, error: sessionCheck.error };
+    }
+
+    if (typeof payload.inputQuantity !== 'number' || Number.isNaN(payload.inputQuantity) || payload.inputQuantity < 0) {
+      return { success: false, error: 'La cantidad ingresada debe ser un número mayor o igual a 0.' };
+    }
+
+    const effectiveIsRecount =
+      Boolean(payload.isRecount) && (auth.user.role === 'admin' || auth.user.role === 'auditor');
+
     const breakdown = calculateBreakdown(
       payload.inputQuantity,
       payload.inputUnit,
@@ -46,9 +79,10 @@ export async function recordDirectCount(payload: {
         locationScanned: payload.locationScanned || null,
         batchNumber: payload.batchNumber || null,
         expirationDate: payload.expirationDate ? new Date(payload.expirationDate) : null,
-        countedBy: payload.countedBy || 'Operador',
+        countedBy: auth.user.fullName || auth.user.username,
         inputMethod: payload.inputMethod || 'scanner',
-        isRecount: payload.isRecount || false,
+        isRecount: effectiveIsRecount,
+        recountAuthorizedBy: effectiveIsRecount ? auth.user.fullName || auth.user.username : null,
       })
       .returning();
 
@@ -86,17 +120,30 @@ export async function executeAuditorRecount(payload: {
   expirationDate?: string | null;
 }) {
   try {
-    const user = await getCurrentUser();
-    const effectiveRole = user?.role || 'auditor';
-    const effectiveUser = user?.fullName || payload.operatorOverrideName || 'Auditor Autorizado';
-
-    // Validación de permisos: Solo administradores y auditores
-    if (user && user.role !== 'admin' && user.role !== 'auditor') {
+    const auth = await requireServerAuth(['admin', 'auditor']);
+    if (!auth.ok) {
       return {
         success: false,
-        error: 'Permiso denegado. Solo Auditores y Administradores pueden autorizar reconteos.',
+        error: 'Permiso denegado. Solo Auditores y Administradores autenticados pueden autorizar reconteos.',
       };
     }
+
+    const sessionCheck = await assertSessionOpen(payload.sessionId);
+    if (!sessionCheck.ok) {
+      return { success: false, error: sessionCheck.error };
+    }
+
+    if (
+      Number.isNaN(payload.newPacks) ||
+      Number.isNaN(payload.newLoose) ||
+      payload.newPacks < 0 ||
+      payload.newLoose < 0
+    ) {
+      return { success: false, error: 'Las cantidades de reconteo no pueden ser negativas.' };
+    }
+
+    const effectiveRole = auth.user.role;
+    const effectiveUser = auth.user.fullName || auth.user.username;
 
     if (!payload.reason || payload.reason.trim().length < 5) {
       return {
@@ -126,10 +173,7 @@ export async function executeAuditorRecount(payload: {
         )
       );
 
-    const prevTotalFractions = previousCounts.reduce(
-      (sum, c) => sum + (Number(c.countedQuantity) || 0),
-      0
-    );
+    const prevTotalFractions = computeEffectiveItemCount(previousCounts, item.packQuantity).total;
 
     const safeFactor = Math.max(1, item.packQuantity || 1);
     const newTotalFractions = (payload.newPacks * safeFactor) + payload.newLoose;
@@ -210,16 +254,25 @@ export async function updateItemCostEstimate(payload: {
   operatorOverrideName?: string;
 }) {
   try {
-    const user = await getCurrentUser();
-    const effectiveRole = user?.role || 'auditor';
-    const effectiveUser = user?.fullName || payload.operatorOverrideName || 'Auditor Autorizado';
-
-    if (user && user.role !== 'admin' && user.role !== 'auditor') {
+    const auth = await requireServerAuth(['admin', 'auditor']);
+    if (!auth.ok) {
       return {
         success: false,
-        error: 'Permiso denegado. Solo Auditores y Administradores pueden modificar costos y valores.',
+        error: 'Permiso denegado. Solo Auditores y Administradores autenticados pueden modificar costos y valores.',
       };
     }
+
+    const sessionCheck = await assertSessionOpen(payload.sessionId);
+    if (!sessionCheck.ok) {
+      return { success: false, error: sessionCheck.error };
+    }
+
+    if (typeof payload.boxCost !== 'number' || Number.isNaN(payload.boxCost) || payload.boxCost < 0) {
+      return { success: false, error: 'El costo por caja debe ser un valor numérico mayor o igual a 0.' };
+    }
+
+    const effectiveRole = auth.user.role;
+    const effectiveUser = auth.user.fullName || auth.user.username;
 
     if (!payload.reason || payload.reason.trim().length < 5) {
       return {
@@ -315,9 +368,18 @@ export async function recordOperatorNovelty(payload: {
   reportedBy: string;
 }) {
   try {
-    const user = await getCurrentUser();
-    const effectiveRole = user?.role || 'operator';
-    const effectiveUser = payload.reportedBy || user?.fullName || 'Operador';
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
+      return { success: false, error: auth.error };
+    }
+
+    const sessionCheck = await assertSessionOpen(payload.sessionId);
+    if (!sessionCheck.ok) {
+      return { success: false, error: sessionCheck.error };
+    }
+
+    const effectiveRole = auth.user.role;
+    const effectiveUser = auth.user.fullName || auth.user.username;
 
     const [item] = await db
       .select()
@@ -416,6 +478,26 @@ export async function recordDirectNovelty(payload: {
 
 export async function toggleItemRecountFlag(itemId: string, flag: boolean) {
   try {
+    const auth = await requireServerAuth(['admin', 'auditor']);
+    if (!auth.ok) {
+      return { success: false, error: auth.error };
+    }
+
+    const [item] = await db
+      .select({ sessionId: inventoryItems.sessionId })
+      .from(inventoryItems)
+      .where(eq(inventoryItems.id, itemId))
+      .limit(1);
+
+    if (!item) {
+      return { success: false, error: 'Producto no encontrado.' };
+    }
+
+    const sessionCheck = await assertSessionOpen(item.sessionId);
+    if (!sessionCheck.ok) {
+      return { success: false, error: sessionCheck.error };
+    }
+
     const [updated] = await db
       .update(inventoryItems)
       .set({ requiresRecount: flag })
@@ -432,6 +514,26 @@ export async function toggleItemRecountFlag(itemId: string, flag: boolean) {
 // 5. ADJUNTAR O ACTUALIZAR IMAGEN / EVIDENCIA FOTOGRÁFICA DE PRODUCTO O NOVEDAD
 export async function updateItemImage(itemId: string, imageUrl: string) {
   try {
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
+      return { success: false, error: auth.error };
+    }
+
+    const [item] = await db
+      .select({ sessionId: inventoryItems.sessionId })
+      .from(inventoryItems)
+      .where(eq(inventoryItems.id, itemId))
+      .limit(1);
+
+    if (!item) {
+      return { success: false, error: 'Producto no encontrado.' };
+    }
+
+    const sessionCheck = await assertSessionOpen(item.sessionId);
+    if (!sessionCheck.ok && auth.user.role === 'operator') {
+      return { success: false, error: sessionCheck.error };
+    }
+
     const [updated] = await db
       .update(inventoryItems)
       .set({ imageUrl })
@@ -447,6 +549,26 @@ export async function updateItemImage(itemId: string, imageUrl: string) {
 
 export async function updateNoveltyImage(noveltyId: string, imageUrl: string) {
   try {
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
+      return { success: false, error: auth.error };
+    }
+
+    const [novelty] = await db
+      .select({ sessionId: inventoryNovelties.sessionId })
+      .from(inventoryNovelties)
+      .where(eq(inventoryNovelties.id, noveltyId))
+      .limit(1);
+
+    if (!novelty) {
+      return { success: false, error: 'Novedad no encontrada.' };
+    }
+
+    const sessionCheck = await assertSessionOpen(novelty.sessionId);
+    if (!sessionCheck.ok && auth.user.role === 'operator') {
+      return { success: false, error: sessionCheck.error };
+    }
+
     const [updated] = await db
       .update(inventoryNovelties)
       .set({ imageUrl })

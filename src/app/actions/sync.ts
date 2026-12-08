@@ -8,10 +8,11 @@ import {
   inventoryNovelties,
   auditSearchLogs,
 } from '@/db/schema';
-import { eq, desc, sql, count } from 'drizzle-orm';
+import { eq, desc, sql } from 'drizzle-orm';
 import crypto from 'crypto';
-import { calculateBreakdown, consolidateSessionData } from '@/lib/inventory-consolidator';
-import { getCurrentUser } from '@/lib/auth';
+import { requireServerAuth } from '@/lib/auth';
+import { loadSessionDetailsInternal } from '@/lib/session-data';
+import { logLegalModification } from '@/lib/audit';
 
 // ==========================================
 // 1. SESIONES DE INVENTARIO
@@ -19,9 +20,9 @@ import { getCurrentUser } from '@/lib/auth';
 
 export async function getInventorySessions() {
   try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return { success: false, error: 'No autorizado. Se requiere sesión activa.' };
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
+      return { success: false, error: auth.error };
     }
 
     const sessions = await db
@@ -52,10 +53,11 @@ export async function createInventorySession(formData: {
   seedDemoItems?: boolean;
 }) {
   try {
-    const user = await getCurrentUser();
-    if (!user) {
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
       return { success: false, error: 'No autorizado. Debe iniciar sesión para crear sesiones.' };
     }
+    const user = auth.user;
 
     const [newSession] = await db
       .insert(inventorySessions)
@@ -83,6 +85,24 @@ export async function createInventorySession(formData: {
 
 export async function seedSampleSessionData(sessionId: string) {
   try {
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
+      return { success: false, error: auth.error };
+    }
+
+    const [session] = await db
+      .select({ id: inventorySessions.id, status: inventorySessions.status })
+      .from(inventorySessions)
+      .where(eq(inventorySessions.id, sessionId))
+      .limit(1);
+
+    if (!session) {
+      return { success: false, error: 'Sesión no encontrada.' };
+    }
+    if (session.status === 'closed') {
+      return { success: false, error: 'No se pueden sembrar artículos en una sesión cerrada.' };
+    }
+
     const sampleItems = [
       {
         sessionId,
@@ -204,58 +224,15 @@ export async function seedSampleSessionData(sessionId: string) {
 
 export async function getSessionDetails(sessionId: string) {
   try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return { success: false, error: 'No autorizado. Debe iniciar sesión.' };
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
+      return { success: false as const, error: 'No autorizado. Debe iniciar sesión.' };
     }
 
-    const [session] = await db
-      .select()
-      .from(inventorySessions)
-      .where(eq(inventorySessions.id, sessionId));
-
-    if (!session) {
-      return { success: false, error: 'Sesión no encontrada' };
-    }
-
-    const items = await db
-      .select()
-      .from(inventoryItems)
-      .where(eq(inventoryItems.sessionId, sessionId))
-      .orderBy(inventoryItems.sku);
-
-    const counts = await db
-      .select()
-      .from(inventoryCounts)
-      .where(eq(inventoryCounts.sessionId, sessionId))
-      .orderBy(desc(inventoryCounts.countedAt));
-
-    const novelties = await db
-      .select()
-      .from(inventoryNovelties)
-      .where(eq(inventoryNovelties.sessionId, sessionId))
-      .orderBy(desc(inventoryNovelties.createdAt));
-
-    const { consolidated, summary } = consolidateSessionData(
-      items,
-      counts,
-      novelties
-    );
-
-    return {
-      success: true,
-      data: {
-        session,
-        items,
-        counts,
-        novelties,
-        consolidated,
-        summary,
-      },
-    };
+    return await loadSessionDetailsInternal(sessionId);
   } catch (error: any) {
     console.error('Error al obtener detalle de sesión:', error);
-    return { success: false, error: error.message };
+    return { success: false as const, error: error.message };
   }
 }
 
@@ -298,17 +275,34 @@ export async function syncOfflineBatch(payload: {
   novelties: SyncNoveltyPayload[];
 }) {
   try {
-    const user = await getCurrentUser();
-    if (!user) {
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
       return { success: false, error: 'No autorizado. Debe iniciar sesión para sincronizar datos.' };
     }
+    const user = auth.user;
 
+    const [session] = await db
+      .select({ id: inventorySessions.id, status: inventorySessions.status })
+      .from(inventorySessions)
+      .where(eq(inventorySessions.id, payload.sessionId))
+      .limit(1);
+
+    if (!session) {
+      return { success: false, error: 'Sesión de inventario no encontrada.' };
+    }
+    if (session.status === 'closed') {
+      return { success: false, error: 'No se pueden sincronizar conteos hacia una sesión ya cerrada.' };
+    }
+
+    const effectiveUser = user.fullName || user.username;
+    const canRecount = user.role === 'admin' || user.role === 'auditor';
     const insertedCounts = [];
     const insertedNovelties = [];
 
     // Procesar conteos
     if (payload.counts && payload.counts.length > 0) {
       for (const c of payload.counts) {
+        const isRecountAllowed = Boolean(c.isRecount) && canRecount;
         const [res] = await db
           .insert(inventoryCounts)
           .values({
@@ -320,9 +314,10 @@ export async function syncOfflineBatch(payload: {
             countedLoose: c.countedLoose.toString(),
             countedQuantity: c.countedQuantity.toString(),
             locationScanned: c.locationScanned || null,
-            countedBy: c.countedBy || 'Operador',
+            countedBy: effectiveUser,
             inputMethod: c.inputMethod || 'scanner',
-            isRecount: c.isRecount || false,
+            isRecount: isRecountAllowed,
+            recountAuthorizedBy: isRecountAllowed ? effectiveUser : null,
             countedAt: new Date(c.countedAt || Date.now()),
           })
           .returning();
@@ -343,7 +338,7 @@ export async function syncOfflineBatch(payload: {
             batchNumber: n.batchNumber || null,
             expirationDate: n.expirationDate ? new Date(n.expirationDate) : null,
             notes: n.notes || null,
-            reportedBy: n.reportedBy || 'Operador',
+            reportedBy: effectiveUser,
             createdAt: new Date(n.createdAt || Date.now()),
           })
           .returning();
@@ -374,9 +369,14 @@ export async function logSearchAudit(params: {
   resultsCount: number;
 }) {
   try {
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
+      return { success: false };
+    }
+
     await db.insert(auditSearchLogs).values({
       sessionId: params.sessionId,
-      userId: params.userId || 'Operador',
+      userId: auth.user.username,
       searchQuery: params.searchQuery,
       searchType: params.searchType,
       resultsCount: params.resultsCount,
@@ -393,24 +393,48 @@ export async function logSearchAudit(params: {
 // 6. CIERRE DE SESIÓN CON HASH DE INTEGRIDAD
 // ==========================================
 
-export async function closeInventorySession(sessionId: string, closedBy: string) {
+export async function closeInventorySession(sessionId: string, _closedBy?: string) {
   try {
-    const user = await getCurrentUser();
-    if (!user) {
-      return { success: false, error: 'No autorizado. Debe iniciar sesión para cerrar una sesión.' };
+    const auth = await requireServerAuth(['admin', 'auditor']);
+    if (!auth.ok) {
+      return {
+        success: false,
+        error: 'Permiso denegado. Solo Administradores o Auditores pueden cerrar y sellar una sesión.',
+      };
     }
 
-    const counts = await db
-      .select()
-      .from(inventoryCounts)
-      .where(eq(inventoryCounts.sessionId, sessionId));
+    const details = await loadSessionDetailsInternal(sessionId);
+    if (!details.success) {
+      return { success: false, error: details.error };
+    }
 
-    // Generar hash SHA-256 criptográfico de los conteos realizados para inmutabilidad
+    if (details.data.session.status === 'closed') {
+      return { success: false, error: 'Esta sesión de inventario ya se encuentra cerrada y sellada.' };
+    }
+
+    const closedAt = new Date();
+    const effectiveClosedBy = `${auth.user.fullName} (@${auth.user.username})`;
+
+    // Generar hash SHA-256 determinístico sobre los totales consolidados de cada ítem para integridad real
+    const canonicalItems = details.data.consolidated
+      .map((item) => ({
+        id: item.id,
+        sku: item.sku,
+        systemStock: item.systemStock,
+        totalCounted: item.totalCounted,
+        difference: item.difference,
+        costImpact: item.costImpact,
+      }))
+      .sort((a, b) => a.sku.localeCompare(b.sku));
+
     const rawData = JSON.stringify({
       sessionId,
-      closedBy,
-      countsCount: counts.length,
-      timestamp: new Date().toISOString(),
+      closedBy: effectiveClosedBy,
+      countsCount: details.data.counts.length,
+      noveltiesCount: details.data.novelties.length,
+      summary: details.data.summary,
+      items: canonicalItems,
+      closedAt: closedAt.toISOString(),
     });
 
     const closedHash = crypto
@@ -422,11 +446,28 @@ export async function closeInventorySession(sessionId: string, closedBy: string)
       .update(inventorySessions)
       .set({
         status: 'closed',
-        closedAt: new Date(),
+        closedAt,
         closedHash,
       })
       .where(eq(inventorySessions.id, sessionId))
       .returning();
+
+    await logLegalModification({
+      sessionId,
+      userId: auth.user.username,
+      userRole: auth.user.role,
+      actionType: 'session_closed',
+      entityType: 'inventory_sessions',
+      entityId: sessionId,
+      previousValue: { status: details.data.session.status },
+      newValue: {
+        status: 'closed',
+        closedHash,
+        closedAt: closedAt.toISOString(),
+        summary: details.data.summary,
+      },
+      reason: `Cierre y sellado criptográfico formal de sesión por ${effectiveClosedBy}`,
+    });
 
     return { success: true, data: updated };
   } catch (error: any) {
@@ -440,8 +481,8 @@ export async function closeInventorySession(sessionId: string, closedBy: string)
 // ==========================================
 
 export async function runServerDiagnostics() {
-  const user = await getCurrentUser();
-  if (!user || (user.role !== 'admin' && user.role !== 'auditor')) {
+  const auth = await requireServerAuth(['admin', 'auditor']);
+  if (!auth.ok) {
     return {
       success: false,
       overallSuccess: false,

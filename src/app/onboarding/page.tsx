@@ -1,5 +1,4 @@
-import { redirect } from 'next/navigation';
-import { getCurrentUser, listAllUsers } from '@/lib/auth';
+import { requireAuth, listAllUsers } from '@/lib/auth';
 import OnboardingClient from './OnboardingClient';
 
 export const dynamic = 'force-dynamic';
@@ -10,12 +9,7 @@ export const metadata = {
 };
 
 export default async function OnboardingPage() {
-  const currentUser = await getCurrentUser();
-
-  if (!currentUser) {
-    redirect('/login?returnUrl=/onboarding');
-  }
-
+  const currentUser = await requireAuth(['admin']);
   const existingUsers = await listAllUsers();
 
   return (
