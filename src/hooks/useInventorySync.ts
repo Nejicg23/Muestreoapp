@@ -10,7 +10,9 @@ import {
 import { syncOfflineBatch, SyncCountPayload, SyncNoveltyPayload } from '@/app/actions/sync';
 
 export function useInventorySync(sessionId: string) {
-  const [isOnline, setIsOnline] = useState(true);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const [isSyncing, setIsSyncing] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [lastSyncResult, setLastSyncResult] = useState<{
@@ -125,12 +127,12 @@ export function useInventorySync(sessionId: string) {
           error: res.error,
         });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error durante la sincronización:', err);
       setLastSyncResult({
         time: new Date().toLocaleTimeString(),
         success: false,
-        error: err.message || 'Error de red',
+        error: err instanceof Error ? err.message : 'Error de red',
       });
     } finally {
       setIsSyncing(false);
@@ -141,8 +143,6 @@ export function useInventorySync(sessionId: string) {
   // Inicializar listeners de red
   useEffect(() => {
     if (typeof window === 'undefined') return;
-
-    setIsOnline(navigator.onLine);
 
     const handleOnline = () => {
       setIsOnline(true);
@@ -156,9 +156,12 @@ export function useInventorySync(sessionId: string) {
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    refreshPendingStatus();
+    const timer = window.setTimeout(() => {
+      void refreshPendingStatus();
+    }, 0);
 
     return () => {
+      window.clearTimeout(timer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };

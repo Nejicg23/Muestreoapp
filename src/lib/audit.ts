@@ -68,8 +68,8 @@ export interface LegalModificationPayload {
   entityId: string;
   itemSku?: string;
   itemDescription?: string;
-  previousValue?: any;
-  newValue?: any;
+  previousValue?: unknown;
+  newValue?: unknown;
   reason: string;
   ipAddress?: string;
 }
@@ -97,9 +97,9 @@ export async function logLegalModification(payload: LegalModificationPayload) {
       })
       .returning();
     return { success: true, record };
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('Error al asentar registro legal de modificación:', err);
-    return { success: false, error: err.message };
+    return { success: false, error: err instanceof Error ? err.message : 'Error desconocido' };
   }
 }
 
@@ -107,12 +107,20 @@ export async function logLegalModification(payload: LegalModificationPayload) {
 export async function getLegalModifications(limit: number = 50, sessionId?: string) {
   try {
     await ensureAuditModificationsTable();
-    let query = db.select().from(auditModifications);
     if (sessionId) {
-      query = query.where(eq(auditModifications.sessionId, sessionId)) as any;
+      return await db
+        .select()
+        .from(auditModifications)
+        .where(eq(auditModifications.sessionId, sessionId))
+        .orderBy(desc(auditModifications.createdAt))
+        .limit(limit);
     }
-    return await query.orderBy(desc(auditModifications.createdAt)).limit(limit);
-  } catch (err: any) {
+    return await db
+      .select()
+      .from(auditModifications)
+      .orderBy(desc(auditModifications.createdAt))
+      .limit(limit);
+  } catch (err: unknown) {
     console.error('Error al obtener bitácora legal:', err);
     return [];
   }

@@ -1,8 +1,21 @@
 import React from 'react';
 import type { Metadata, Viewport } from 'next';
+import { Geist, Geist_Mono } from 'next/font/google';
 import './globals.css';
 import BottomNav from '@/app/components/BottomNav';
 import { getCurrentUser } from '@/lib/auth';
+
+const geistSans = Geist({
+  subsets: ['latin'],
+  variable: '--font-geist-sans',
+  display: 'swap',
+});
+
+const geistMono = Geist_Mono({
+  subsets: ['latin'],
+  variable: '--font-geist-mono',
+  display: 'swap',
+});
 
 export const metadata: Metadata = {
   title: 'StockSync Pro | Control de Inventario y Conteo Físico',
@@ -14,7 +27,7 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   maximumScale: 5,
-  themeColor: '#0F0F17',
+  themeColor: '#0C0C0E',
 };
 
 export default async function RootLayout({
@@ -25,7 +38,7 @@ export default async function RootLayout({
   const currentUser = await getCurrentUser();
 
   return (
-    <html lang="es">
+    <html lang="es" className={`${geistSans.variable} ${geistMono.variable}`}>
       <body>
         <main className="min-h-dvh">
           {children}

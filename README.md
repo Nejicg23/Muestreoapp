@@ -18,7 +18,7 @@ Aplicación web progresiva (PWA-ready) de alto rendimiento desarrollado con **Ne
 ### 1. Blindaje de Seguridad, Login Maestro y Protección Anti-Fuerza Bruta
 - **Proxy de Seguridad Global (`src/proxy.ts`):** Todas las rutas operativas y administrativas están protegidas a nivel de servidor. Ningún visitante no autenticado puede visualizar menús ni acceder a módulos internos sin iniciar sesión.
 - **Protección Anti-Fuerza Bruta Persistente:** Control en base de datos (`failed_attempts` y `locked_until` en PostgreSQL) que bloquea automáticamente la cuenta durante **15 minutos** tras 5 intentos fallidos consecutivos.
-- **Sesiones Criptográficas (`HMAC-SHA256`):** Cookies `HttpOnly`, `Secure` y `SameSite=Lax` firmadas con llave maestra (`AUTH_SECRET`) y contraseñas cifradas con `scrypt` + salt aleatorio de 16 bytes.
+- **Sesiones Criptográficas (`HMAC-SHA256`):** Cookies `HttpOnly`, `Secure` y `SameSite=Lax` con expiración (`exp`), verificación en tiempo constante y revalidación de estado activo/rol en BD; firmadas con llave maestra obligatoria en producción (`SESSION_SECRET` / `AUTH_SECRET`, mínimo 16 caracteres) y contraseñas cifradas con `PBKDF2-SHA512` + salt aleatorio de 16 bytes.
 - **Control de Roles Estrictos:**
   - **Administrador:** Control total del sistema, cambio de contraseñas, desbloqueo de cuentas, reseteo de sesiones y auditoría inmutable.
   - **Auditor:** Autorizado para ejecutar y aprobar **reconteos**, ajustar valores monetarios y factores de empaque.
@@ -44,8 +44,8 @@ El módulo `/inventario-rapido` cuenta con dos flujos de trabajo adaptados a la 
 3. **Paso 3:** Conteo físico real en estantería y liquidación de diferencias.
 
 ### 3. Informes PDF Interactivos con Link Público en Línea y Código QR (`/compartir/[sessionid]`)
-- **Enlace Público de Solo Lectura con Firma Criptográfica:** Desde cualquier reporte (`/sesion/[sessionid]/reporte`), el botón **"PDF con Link en Línea"** genera un enlace público seguro (`/compartir/[sessionid]?token=...`) respaldado por **Supabase** y renderizado por **Vercel**.
-- **PDF con Hipervínculo Clicable y QR Integrado:** Al imprimir o guardar como PDF (tanto el **Acta Formal Completa** como las **Hojas A6 de Faltantes y Sobrantes**), el documento PDF incluye un **botón/enlace interactivo clicable** y un **Código QR**. Cualquier directivo o auditor que reciba el PDF puede hacer clic dentro del archivo o escanear el QR para abrir en su navegador la vista detallada en línea (con KPIs financieros, tabla completa, lotes, vencimientos y fotografías) sin necesidad de usuario ni contraseña.
+- **Enlace Público de Solo Lectura con Firma Criptográfica:** Desde cualquier reporte (`/sesion/[sessionid]/reporte`), el botón **"PDF con Link en Línea"** genera un enlace público seguro (`/compartir/[sessionid]?key=...`) respaldado por **Supabase** y renderizado por **Vercel**.
+- **PDF con Hipervínculo Clicable y QR Vectorial Local:** Al imprimir o guardar como PDF (tanto el **Acta Formal Completa** como las **Hojas A6 de Faltantes y Sobrantes**), el documento PDF incluye un **botón/enlace interactivo clicable** y un **Código QR generado localmente en SVG** (sin enviar enlaces a servidores externos). Cualquier directivo o auditor que reciba el PDF puede hacer clic dentro del archivo o escanear el QR para abrir en su navegador la vista detallada en línea (con KPIs financieros, tabla completa, lotes, vencimientos y fotografías) sin necesidad de usuario ni contraseña.
 
 ### 4. Interfaz Responsiva Mobile-First y Paleta Material Design 3 Black
 - **Paleta OLED Dark/Black:** Superficies inspiradas en Material Design 3 (`#0A0A0A`, `#121212`, `#1E1E1E`, `#2C2C2C`) con alto contraste para entornos de bodega y ahorro de batería en dispositivos móviles.
@@ -74,11 +74,9 @@ Módulo centralizado para gestionar el catálogo base de productos, permitiendo 
 | Archivo | Descripción |
 |---------|-------------|
 | `src/app/actions/master-product-actions.ts` | Server Actions: `listMasterProducts`, `createMasterProduct`, `compareImportedItemsWithMaster` |
-| `src/app/api/master-products/route.tsx` | API route POST para crear productos maestros |
-| `src/app/admin/master-products/page.tsx` | Página de listado de productos maestros (grid responsivo) |
+| `src/app/api/master-products/route.tsx` | API route GET (paginada y con búsqueda) y POST para crear productos maestros |
+| `src/app/admin/master-products/page.tsx` | Página de listado paginado con búsqueda debounced y modal de detalles |
 | `src/app/admin/master-products/create/page.tsx` | Formulario de creación de nuevo producto maestro |
-| `src/app/components/master-product-card.tsx` | Componente de tarjeta para display de producto |
-| `src/app/components/loading-shimmer.tsx` | Componente de estado de carga skeleton |
 
 #### 🚀 Flujo de Trabajo Típico
 1. **Cargar catálogo:** Usar `listMasterProducts()` para ver todos los productos base madre activos.
@@ -124,7 +122,9 @@ Abre `.env.local` y coloca las credenciales de tu proyecto en Supabase / Postgre
 NEXT_PUBLIC_SUPABASE_URL=https://tu-proyecto.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=tu-clave-publica-anon
 DATABASE_URL=postgresql://postgres:TU_PASSWORD@db.tu-proyecto.supabase.co:5432/postgres
-AUTH_SECRET=una-clave-secreta-larga-y-segura-para-firmar-sesiones-y-links
+SESSION_SECRET=una-clave-secreta-larga-y-segura-minimo-16-caracteres
+AUTH_SECRET=una-clave-secreta-larga-y-segura-minimo-16-caracteres
+ALLOW_DEFAULT_SEED=false
 ```
 
 ### 4. Sincronizar el Esquema de Base de Datos
@@ -133,11 +133,17 @@ Para generar y aplicar las tablas en tu base de datos PostgreSQL:
 npx drizzle-kit push
 ```
 
-### 5. Iniciar Servidor de Desarrollo
+### 5. Iniciar Servidor de Desarrollo y Verificación
 ```bash
 npm run dev
 ```
 Abre tu navegador en [http://localhost:3000](http://localhost:3000).
+
+Para verificar tipos y ejecutar la suite de pruebas unitarias:
+```bash
+npm run typecheck
+npm test
+```
 
 ---
 
@@ -181,7 +187,7 @@ Haz clic en **"Deploy"**. Vercel compilará automáticamente el proyecto con Nex
 - `/reportes` : Índice y gestión de reportes de sesiones.
 - `/servidores` : Prueba y diagnóstico de conexión de servidores.
 - `/admin` : Panel de control maestro, gestión de usuarios/contraseñas, desbloqueo de cuentas y bitácora legal inmutable.
-- `/master-products` : **Nuevo** - Panel de gestión de Productos Maestros (base madre), listado, creación y comparación de items.
+- `/admin/master-products` : Panel de gestión de Productos Maestros (base madre), listado paginado, búsqueda, ficha de detalles y creación.
 
 ---
 

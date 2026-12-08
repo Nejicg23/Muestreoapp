@@ -229,11 +229,11 @@ export async function duplicateSession(
       countsDuplicated: countsInserted,
       noveltiesDuplicated: noveltiesInserted,
     };
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error al duplicar sesión de inventario:', error);
     return {
       success: false,
-      error: error.message || 'Error inesperado al duplicar la sesión.',
+      error: error instanceof Error ? error.message : 'Error inesperado al duplicar la sesión.',
     };
   }
 }

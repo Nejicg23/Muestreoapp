@@ -205,6 +205,9 @@ export function consolidateSessionData(
     unitCostCalculated: string | number;
     location: string | null;
     requiresRecount: boolean;
+    batchNumber?: string | null;
+    expirationDate?: Date | string | null;
+    imageUrl?: string | null;
   }>,
   counts: Array<{
     itemId: string;
@@ -327,9 +330,9 @@ export function consolidateSessionData(
       status,
       hasNovelties: novCount > 0,
       noveltiesCount: novCount,
-      batchNumber: (item as any).batchNumber || null,
-      expirationDate: (item as any).expirationDate || null,
-      imageUrl: (item as any).imageUrl || null,
+      batchNumber: item.batchNumber || null,
+      expirationDate: item.expirationDate || null,
+      imageUrl: item.imageUrl || null,
     };
   });
 

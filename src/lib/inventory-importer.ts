@@ -78,7 +78,7 @@ export function parseStockUnits(stockStr: string | null | undefined): ParsedStoc
 /**
  * Interpreta el valor monetario en dólares (limpia $, USD, comas y espacios)
  */
-export function parseValor(val: any): number {
+export function parseValor(val: unknown): number {
   if (typeof val === 'number') return Math.max(0, val);
   if (!val) return 0;
   const str = String(val).replace(/[$€USD\s]/gi, '').replace(',', '.');
@@ -134,11 +134,11 @@ export function extractPackagingFactor(productName: string | null | undefined): 
  */
 export function processRawRow(
   rowId: number,
-  idVal: string | number | undefined,
-  stockVal: string | number | undefined,
-  productVal: string | undefined,
-  valorVal?: string | number | undefined,
-  internalCodeVal?: string | number | undefined
+  idVal: unknown,
+  stockVal: unknown,
+  productVal: unknown,
+  valorVal?: unknown,
+  internalCodeVal?: unknown
 ): ParsedInventoryItem {
   const sku = String(idVal || '').trim();
   const internalCode = internalCodeVal !== undefined ? String(internalCodeVal).trim() : (sku || undefined);
@@ -219,7 +219,7 @@ export function parseExcelBuffer(buffer: ArrayBuffer): ParsedInventoryItem[] {
   const worksheet = workbook.Sheets[firstSheetName];
 
   // Convertir a matriz de filas
-  const rawRows: any[][] = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+  const rawRows = XLSX.utils.sheet_to_json<unknown[]>(worksheet, { header: 1 });
   return parseRowsMatrix(rawRows);
 }
 
@@ -269,7 +269,7 @@ export function parseCSVText(csvText: string): ParsedInventoryItem[] {
  * 3. producto: descripción del producto
  * 4. valor: valor monetario en dólares del total de la caja
  */
-export function parseRowsMatrix(rawRows: any[][]): ParsedInventoryItem[] {
+export function parseRowsMatrix(rawRows: unknown[][]): ParsedInventoryItem[] {
   if (rawRows.length === 0) return [];
 
   let headerRowIndex = -1;
@@ -508,7 +508,7 @@ export function parseRowsMatrix(rawRows: any[][]): ParsedInventoryItem[] {
       continue;
     }
 
-    let rawInternal = internalCodeColIndex !== -1 ? String(row[internalCodeColIndex] || '').trim() : '';
+    const rawInternal = internalCodeColIndex !== -1 ? String(row[internalCodeColIndex] || '').trim() : '';
     let rawBarcode = skuColIndex !== -1 ? String(row[skuColIndex] || '').trim() : '';
 
     // Sanitizar cadenas vacías o etiquetas nulas comunes ("NULL", "SINCODIGO")
