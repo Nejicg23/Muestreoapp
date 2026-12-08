@@ -656,8 +656,8 @@ export default function QuickInventoryClient({
   // VOUCHER / COMPROBANTE FINAL
   if (completedVoucher) {
     return (
-      <div className="max-w-xl mx-auto space-y-5 pb-20">
-        <div className="bg-[#141416] border border-white/[0.08] rounded-2xl p-6 sm:p-7 space-y-5 text-center">
+      <div className="w-full max-w-xl mx-auto px-3 sm:px-6 pt-3 sm:pt-5 space-y-5 pb-24 overflow-x-hidden">
+        <div className="bg-[#141416] border border-white/[0.08] rounded-2xl p-4 sm:p-7 space-y-5 text-center">
           <div className="w-12 h-12 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center justify-center mx-auto">
             <CheckCircle2 className="w-7 h-7" />
           </div>
@@ -780,18 +780,18 @@ export default function QuickInventoryClient({
   }
 
   return (
-    <div className="max-w-2xl mx-auto space-y-6 pb-24">
+    <div className="w-full max-w-2xl mx-auto px-3 sm:px-6 pt-3 sm:pt-5 space-y-4 sm:space-y-5 pb-24 overflow-x-hidden">
       {/* Encabezado Industrial */}
-      <div className="bg-[#141416] p-4 sm:p-5 rounded-2xl border border-white/[0.08] space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white shrink-0">
-              <Smartphone className="w-5 h-5 text-[#A1A1AA]" />
+      <div className="bg-[#141416] p-3.5 sm:p-5 rounded-2xl border border-white/[0.08] space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white shrink-0">
+              <Smartphone className="w-4 h-4 sm:w-5 sm:h-5 text-[#A1A1AA]" />
             </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">
-                  Inventario Rápido
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <h1 className="text-base sm:text-xl font-bold text-white tracking-tight">
+                  {countMode === 'novedades' ? 'Reporte de Novedades' : 'Inventario Rápido'}
                 </h1>
                 <span
                   className={`px-2 py-0.5 rounded text-[10px] font-medium border ${
@@ -803,13 +803,13 @@ export default function QuickInventoryClient({
                   }`}
                 >
                   {countMode === 'reverse'
-                    ? 'Conteo Inverso Activo'
+                    ? 'Inverso Activo'
                     : countMode === 'novedades'
-                    ? 'Modo Novedades Activo'
-                    : 'Conteo Estándar Activo'}
+                    ? 'Novedades Activo'
+                    : 'Estándar Activo'}
                 </span>
               </div>
-              <p className="text-xs text-[#71717A] mt-0.5">
+              <p className="text-[11px] sm:text-xs text-[#71717A] mt-0.5 leading-snug">
                 {countMode === 'reverse'
                   ? 'Paso 1: Registra el conteo físico ➔ Paso 2: Valida contra el stock del sistema (✓).'
                   : countMode === 'novedades'
@@ -820,8 +820,8 @@ export default function QuickInventoryClient({
           </div>
         </div>
 
-        {/* SELECTOR DE MODO: CONTEO INVERSO / ESTÁNDAR / NOVEDADES (MATERIAL YOU SEGMENTED GROUP) */}
-        <div className="m3-segmented-group flex-col sm:flex-row">
+        {/* SELECTOR DE MODO COMPACTO EN UNA SOLA FILA EN MÓVIL */}
+        <div className="m3-segmented-group grid grid-cols-3 gap-1">
           <button
             type="button"
             onClick={() => {
@@ -829,14 +829,15 @@ export default function QuickInventoryClient({
               setCountStage(1);
               setAuditReason('Muestreo Rápido (Conteo Inverso con Visto)');
             }}
-            className={`m3-segmented-btn ${
+            className={`m3-segmented-btn !px-1.5 sm:!px-3 !py-2 !gap-1 sm:!gap-1.5 text-[11px] sm:text-xs min-w-0 ${
               countMode === 'reverse'
                 ? '!bg-emerald-600/30 !text-emerald-300 border border-emerald-500/40 shadow-sm'
                 : ''
             }`}
           >
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>Conteo Inverso (Físico ➔ Sistema ✓)</span>
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate sm:hidden">Inverso ✓</span>
+            <span className="hidden sm:inline truncate">Conteo Inverso ✓</span>
           </button>
 
           <button
@@ -846,14 +847,15 @@ export default function QuickInventoryClient({
               setCountStage(1);
               setAuditReason('Muestreo Cíclico / Conteo Rápido');
             }}
-            className={`m3-segmented-btn ${
+            className={`m3-segmented-btn !px-1.5 sm:!px-3 !py-2 !gap-1 sm:!gap-1.5 text-[11px] sm:text-xs min-w-0 ${
               countMode === 'standard'
                 ? '!bg-cyan-600/30 !text-cyan-300 border border-cyan-500/40 shadow-sm'
                 : ''
             }`}
           >
-            <SlidersHorizontal className="w-4 h-4 shrink-0" />
-            <span>Conteo Estándar (Sistema ➔ Físico)</span>
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate sm:hidden">Estándar</span>
+            <span className="hidden sm:inline truncate">Conteo Estándar</span>
           </button>
 
           <button
@@ -863,14 +865,14 @@ export default function QuickInventoryClient({
               setCountStage(1);
               setAuditReason('Modo Reporte de Novedades');
             }}
-            className={`m3-segmented-btn ${
+            className={`m3-segmented-btn !px-1.5 sm:!px-3 !py-2 !gap-1 sm:!gap-1.5 text-[11px] sm:text-xs min-w-0 ${
               countMode === 'novedades'
                 ? '!bg-amber-600/30 !text-amber-300 border border-amber-500/40 shadow-sm'
                 : ''
             }`}
           >
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>Reporte de Novedades</span>
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Novedades</span>
           </button>
         </div>
 
@@ -880,17 +882,17 @@ export default function QuickInventoryClient({
             <button
               type="button"
               onClick={() => setCountStage(1)}
-              className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
+              className={`p-2 sm:p-2.5 rounded-xl sm:rounded-2xl border text-left transition-all cursor-pointer min-w-0 ${
                 countStage === 1 || countStage === 2
                   ? 'bg-emerald-500/20 border-emerald-500/50 text-white shadow-md shadow-emerald-500/10'
                   : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
               }`}
             >
-              <span className="text-[9px] font-mono font-bold uppercase block text-emerald-400">
-                Paso 1 (Conteo Físico)
+              <span className="text-[9px] font-mono font-bold uppercase block text-emerald-400 truncate">
+                Paso 1 (Físico)
               </span>
-              <span className="text-xs font-bold block truncate mt-0.5">
-                1. Buscar Ítem y Registrar Conteo
+              <span className="text-[11px] sm:text-xs font-bold block truncate mt-0.5">
+                1. Buscar y Contar
               </span>
             </button>
 
@@ -898,56 +900,56 @@ export default function QuickInventoryClient({
               type="button"
               disabled={selectedQueue.length === 0 && !activeDraftItem}
               onClick={handleFinishReverseCounting}
-              className={`p-2.5 rounded-2xl border text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
+              className={`p-2 sm:p-2.5 rounded-xl sm:rounded-2xl border text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer min-w-0 ${
                 countStage === 3
                   ? 'bg-cyan-500/20 border-cyan-500/50 text-white shadow-md shadow-cyan-500/10'
                   : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
               }`}
             >
-              <span className="text-[9px] font-mono font-bold uppercase block text-cyan-400">
-                Paso 2 (Al Terminar Conteos)
+              <span className="text-[9px] font-mono font-bold uppercase block text-cyan-400 truncate">
+                Paso 2 (Validar)
               </span>
-              <span className="text-xs font-bold block truncate mt-0.5">
-                2. Sistema Externo & Visto ✓ ({selectedQueue.length + (activeDraftItem ? 1 : 0)})
+              <span className="text-[11px] sm:text-xs font-bold block truncate mt-0.5">
+                2. Visto ✓ ({selectedQueue.length + (activeDraftItem ? 1 : 0)})
               </span>
             </button>
           </div>
         ) : countMode === 'novedades' ? (
           <div className="pt-2 border-t border-slate-800/80">
-            <div className="p-2.5 rounded-2xl border bg-amber-500/20 border-amber-500/50 text-white shadow-md shadow-amber-500/10 flex items-center justify-between gap-2">
-              <div>
+            <div className="p-2.5 rounded-xl sm:rounded-2xl border bg-amber-500/15 border-amber-500/40 text-white flex items-center justify-between gap-2.5">
+              <div className="min-w-0 flex-1">
                 <span className="text-[9px] font-mono font-bold uppercase block text-amber-400">
                   Modo Reporte de Novedades
                 </span>
-                <span className="text-xs font-bold block truncate mt-0.5">
+                <span className="text-[11px] sm:text-xs font-semibold block leading-snug mt-0.5 text-slate-100">
                   Registra productos con novedades y finaliza para generar PDF y vista web
                 </span>
               </div>
-              <span className="text-xs font-mono font-bold text-amber-300 shrink-0">
+              <span className="text-xs font-mono font-bold text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2 py-1 rounded-lg shrink-0">
                 {selectedQueue.length} {selectedQueue.length === 1 ? 'ítem' : 'ítems'}
               </span>
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800/80">
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-2 pt-2 border-t border-slate-800/80">
             <button
               type="button"
               onClick={() => setCountStage(1)}
-              className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
+              className={`p-2 sm:p-2.5 rounded-xl sm:rounded-2xl border text-left transition-all cursor-pointer min-w-0 ${
                 countStage === 1
                   ? 'bg-cyan-500/20 border-cyan-500/50 text-white shadow-md shadow-cyan-500/10'
                   : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
               }`}
             >
               <span className="text-[9px] font-mono font-bold uppercase block text-cyan-400">Paso 1</span>
-              <span className="text-xs font-bold block truncate mt-0.5">1. Elegir Ítems</span>
+              <span className="text-[11px] sm:text-xs font-bold block truncate mt-0.5">Elegir</span>
             </button>
 
             <button
               type="button"
               disabled={selectedQueue.length === 0}
               onClick={() => setCountStage(2)}
-              className={`p-2.5 rounded-2xl border text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
+              className={`p-2 sm:p-2.5 rounded-xl sm:rounded-2xl border text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer min-w-0 ${
                 countStage === 2
                   ? 'bg-cyan-500/20 border-cyan-500/50 text-white shadow-md shadow-cyan-500/10'
                   : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
@@ -956,8 +958,8 @@ export default function QuickInventoryClient({
               <span className="text-[9px] font-mono font-bold uppercase block text-cyan-400">
                 Paso 2
               </span>
-              <span className="text-xs font-bold block truncate mt-0.5">
-                2. Stock Sistema ({selectedQueue.length})
+              <span className="text-[11px] sm:text-xs font-bold block truncate mt-0.5">
+                Sistema ({selectedQueue.length})
               </span>
             </button>
 
@@ -965,15 +967,15 @@ export default function QuickInventoryClient({
               type="button"
               disabled={selectedQueue.length === 0}
               onClick={() => setCountStage(3)}
-              className={`p-2.5 rounded-2xl border text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
+              className={`p-2 sm:p-2.5 rounded-xl sm:rounded-2xl border text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer min-w-0 ${
                 countStage === 3
                   ? 'bg-emerald-500/20 border-emerald-500/50 text-white shadow-md shadow-emerald-500/10'
                   : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
               }`}
             >
               <span className="text-[9px] font-mono font-bold uppercase block text-emerald-400">Paso 3</span>
-              <span className="text-xs font-bold block truncate mt-0.5">
-                3. Conteo Físico
+              <span className="text-[11px] sm:text-xs font-bold block truncate mt-0.5">
+                Físico
               </span>
             </button>
           </div>
@@ -1007,9 +1009,9 @@ export default function QuickInventoryClient({
       {/* ========================================================================= */}
       {countStage === 1 && (
         <div className="space-y-4">
-          <div className="bg-[#141416] border border-white/[0.08] rounded-2xl p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
+          <div className="bg-[#141416] border border-white/[0.08] rounded-2xl p-3.5 sm:p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
                 <span
                   className={`w-7 h-7 rounded-full font-bold text-xs flex items-center justify-center border shrink-0 ${
                     countMode === 'reverse'
@@ -1021,7 +1023,7 @@ export default function QuickInventoryClient({
                 >
                   1
                 </span>
-                <div>
+                <div className="min-w-0 flex-1">
                   <h2 className="text-sm font-bold text-white">
                     {countMode === 'reverse'
                       ? 'Buscar Producto y Registrar su Conteo Físico'
@@ -1155,11 +1157,11 @@ export default function QuickInventoryClient({
               const physicalTotal = (activeDraftItem.countedPacks * factor) + activeDraftItem.countedLoose;
 
               return (
-                <div className="p-4 sm:p-5 rounded-2xl bg-[#17171A] border border-amber-500/30 space-y-4">
+                <div className="p-3.5 sm:p-5 rounded-2xl bg-[#17171A] border border-amber-500/30 space-y-4">
                   <div className="flex items-start justify-between gap-2 border-b border-white/[0.08] pb-3">
-                    <div className="min-w-0">
-                      <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 font-mono text-[10px] font-medium uppercase">
-                        Registrando Novedad • Cód: {activeDraftItem.barcode || activeDraftItem.sku} • SKU: {activeDraftItem.sku} (Factor 1x{factor})
+                    <div className="min-w-0 flex-1">
+                      <span className="inline-block max-w-full break-words px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 font-mono text-[10px] font-medium uppercase leading-relaxed">
+                        Novedad • Cód: {activeDraftItem.barcode || activeDraftItem.sku} • SKU: {activeDraftItem.sku} (1x{factor})
                       </span>
                       <h3 className="text-sm sm:text-base font-semibold text-white mt-1.5 break-words">
                         {activeDraftItem.description}
@@ -1536,13 +1538,13 @@ export default function QuickInventoryClient({
               const physicalTotal = activeDraftItem.countedPacks * factor + activeDraftItem.countedLoose;
 
               return (
-                <div className="p-4 sm:p-5 rounded-2xl bg-[#17171A] border border-emerald-500/30 space-y-4">
+                <div className="p-3.5 sm:p-5 rounded-2xl bg-[#17171A] border border-emerald-500/30 space-y-4">
                   <div className="flex items-start justify-between gap-2 border-b border-white/[0.08] pb-3">
-                    <div className="min-w-0">
-                      <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 font-mono text-[10px] font-medium uppercase">
-                        Contando Ahora • Cód: {activeDraftItem.barcode || activeDraftItem.sku} • SKU: {activeDraftItem.sku} (Factor 1x{factor})
+                    <div className="min-w-0 flex-1">
+                      <span className="inline-block max-w-full break-words px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 font-mono text-[10px] font-medium uppercase leading-relaxed">
+                        Contando • Cód: {activeDraftItem.barcode || activeDraftItem.sku} • SKU: {activeDraftItem.sku} (1x{factor})
                       </span>
-                      <h3 className="text-sm sm:text-base font-semibold text-white mt-1.5">
+                      <h3 className="text-sm sm:text-base font-semibold text-white mt-1.5 break-words">
                         {activeDraftItem.description}
                       </h3>
                     </div>
@@ -1879,7 +1881,7 @@ export default function QuickInventoryClient({
 
           {/* LISTA DE ÍTEMS YA CONTADOS (MODO INVERSO) O SELECCIONADOS (MODO ESTÁNDAR) */}
           {selectedQueue.length > 0 && (
-            <div className="bg-[#141416] border border-white/[0.08] rounded-2xl p-5 space-y-4">
+            <div className="bg-[#141416] border border-white/[0.08] rounded-2xl p-3.5 sm:p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold text-white flex items-center gap-1.5">
                   <ClipboardCheck className="w-4 h-4 text-emerald-400" />
@@ -2119,7 +2121,7 @@ export default function QuickInventoryClient({
       {/* ========================================================================= */}
       {countStage === 2 && countMode === 'reverse' && (
         <div className="space-y-4">
-          <div className="bg-[#141416] border border-white/[0.08] rounded-2xl p-5 space-y-4">
+          <div className="bg-[#141416] border border-white/[0.08] rounded-2xl p-3.5 sm:p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="w-6 h-6 rounded-full bg-emerald-500/20 text-emerald-300 font-bold text-xs flex items-center justify-center border border-emerald-500/30">
@@ -2164,7 +2166,7 @@ export default function QuickInventoryClient({
                     </div>
 
                     {/* Inputs de Conteo Físico */}
-                    <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       {/* Cajas Físicas (u) */}
                       <div>
                         <label className="text-[10px] text-emerald-400 block mb-1 font-semibold">
@@ -2409,7 +2411,7 @@ export default function QuickInventoryClient({
       {/* ========================================================================= */}
       {countStage === 2 && countMode === 'standard' && (
         <div className="space-y-4">
-          <div className="bg-[#141416] border border-white/[0.08] rounded-2xl p-5 space-y-4">
+          <div className="bg-[#141416] border border-white/[0.08] rounded-2xl p-3.5 sm:p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="w-6 h-6 rounded-full bg-cyan-500/20 text-cyan-300 font-bold text-xs flex items-center justify-center border border-cyan-500/30">
@@ -2455,7 +2457,7 @@ export default function QuickInventoryClient({
                     </div>
 
                     {/* Inputs de Cajas y Fracciones de Sistema */}
-                    <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       {/* Cajas (u) */}
                       <div>
                         <label className="text-[10px] text-slate-400 block mb-1">
@@ -2648,7 +2650,7 @@ export default function QuickInventoryClient({
       {/* ========================================================================= */}
       {countStage === 3 && countMode === 'reverse' && (
         <div className="space-y-4">
-          <div className="bg-[#141416] border border-white/[0.08] rounded-2xl p-5 space-y-4">
+          <div className="bg-[#141416] border border-white/[0.08] rounded-2xl p-3.5 sm:p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2.5">
                 <span className="w-7 h-7 rounded-full bg-cyan-500/20 text-cyan-300 font-bold text-xs flex items-center justify-center border border-cyan-500/30 shrink-0">
@@ -2766,14 +2768,14 @@ export default function QuickInventoryClient({
                     {/* Si NO está marcado con Visto (o si el operador desea ajustar la cantidad del sistema externo) */}
                     {!isCheckedMatch && (
                       <div className="p-3 rounded-xl bg-[#121212] border border-[#262626] space-y-3">
-                        <div className="flex items-center justify-between text-[11px] text-amber-300 font-semibold">
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-amber-300 font-semibold">
                           <span>¿El sistema externo muestra una cantidad distinta? Ingrésala aquí:</span>
                           <span className="font-mono text-cyan-400">
                             Sistema: {theoreticalTotal} fracc.
                           </span>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-3 text-xs">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                           <div>
                             <label className="text-[10px] text-slate-400 block mb-1">
                               Cajas según Sistema (u)
@@ -3000,7 +3002,7 @@ export default function QuickInventoryClient({
       {/* ========================================================================= */}
       {countStage === 3 && countMode === 'standard' && (
         <div className="space-y-4">
-          <div className="bg-[#141416] border border-white/[0.08] rounded-2xl p-5 space-y-4">
+          <div className="bg-[#141416] border border-white/[0.08] rounded-2xl p-3.5 sm:p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="w-6 h-6 rounded-full bg-emerald-500/20 text-emerald-300 font-bold text-xs flex items-center justify-center border border-emerald-500/30">
@@ -3047,7 +3049,7 @@ export default function QuickInventoryClient({
                     </div>
 
                     {/* Inputs de Conteo Físico Real */}
-                    <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       {/* Cajas Físicas (u) */}
                       <div>
                         <label className="text-[10px] text-emerald-400 block mb-1 font-semibold">
