@@ -27,7 +27,7 @@
 -- Datos de ejemplo (primeros 10 productos de 3091 total)
 -- =====================================================
 
-INSERT INTO master_products (sku, description, barcode, boxCost, packQuantity, unitCostCalculated, location, isActive, createdAt, updatedAt) VALUES
+INSERT INTO master_products (sku, description, barcode, box_cost, pack_quantity, unit_cost_calculated, location, is_active, created_at, updated_at) VALUES
 ('001527', '6 COPIN COMx25MGx100', '7861061100763', 17.00, 1, 10.5339, NULL, true, NOW(), NOW()),
 ('001528', '6 COPIN GOTx2.5GRx10ML', '7861061100756', 5.00, 1, 3.1275, NULL, true, NOW(), NOW()),
 ('41697', 'ABANIX SUSx30ML', '7861148012118', 3.68, 1, 2.456, NULL, true, NOW(), NOW()),

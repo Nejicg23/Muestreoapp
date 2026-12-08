@@ -15,9 +15,10 @@ const supabase = createClient(supabaseUrl, supabaseKey);
 async function importMasterProducts() {
   console.log('=== Importador de Productos Maestros desde Excel ===\n');
   
-  // Leer archivo Excel
-  const workbook = XLSX.readFile('/var/minis/attachments/uploads/COSTO.xlsx');
-  const sheet = workbook.Sheets['Sheet1'];
+  // Leer archivo Excel (pasa la ruta como argumento: node scripts/import-master-products.js ./COSTO.xlsx)
+  const excelPath = process.argv[2] || './COSTO.xlsx';
+  const workbook = XLSX.readFile(excelPath);
+  const sheet = workbook.Sheets[workbook.SheetNames[0]];
   const rows = XLSX.utils.sheet_to_json(sheet);
   
   console.log(`Total de filas en Excel: ${rows.length}`);
@@ -57,13 +58,13 @@ async function importMasterProducts() {
         // Cod. Barra
         barcode: cleanBarcode || rawCodId,
         // Costo promedio como impacto de costo de inventario
-        unitCostCalculated: costoProm,
+        unit_cost_calculated: costoProm,
         // PVP como costo/precio de referencia
-        boxCost: pvp > 0 ? pvp : costoProm,
-        packQuantity: 1,
-        isActive: true,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
+        box_cost: pvp > 0 ? pvp : costoProm,
+        pack_quantity: 1,
+        is_active: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
       };
     });
   

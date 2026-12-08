@@ -1,10 +1,12 @@
 'use server';
 
 import { db } from '@/db';
-import { masterProducts } from '@/db/schema';
-import { getCurrentUser } from '@/lib/auth';
+import { masterProducts, inventoryItems, inventorySessions } from '@/db/schema';
+import { getCurrentUser, requireServerAuth } from '@/lib/auth';
 import { ensureSchemaUpToDate } from '@/db/ensure-schema';
-import { eq, desc } from 'drizzle-orm';
+import { logLegalModification } from '@/lib/audit';
+import { eq, desc, sql } from 'drizzle-orm';
+import { revalidatePath } from 'next/cache';
 
 // 1. Listar productos de la base madre (solo activos por defecto, con límite seguro)
 export async function listMasterProducts(activeOnly: boolean = true, limit: number = 500) {
@@ -188,4 +190,239 @@ export async function compareImportedItemsWithMaster(
       matchType: 'no_match' as const,
     };
   });
+}
+
+export interface MasterProductUpsertInput {
+  sku: string;
+  barcode?: string | null;
+  description: string;
+  boxCost: number;
+  packQuantity: number;
+  unitCostCalculated?: number;
+  location?: string | null;
+}
+
+/**
+ * Inserta o actualiza por lotes productos en la Base Madre (`master_products`)
+ * usando UPSERT por `sku` dentro de una transacción SQL.
+ */
+export async function bulkUpsertMasterProductsAction(
+  items: MasterProductUpsertInput[],
+  sourceLabel: string = 'Importación Excel/CSV'
+): Promise<{
+  success: boolean;
+  processedCount?: number;
+  error?: string;
+}> {
+  try {
+    const auth = await requireServerAuth(['admin']);
+    if (!auth.ok) {
+      return { success: false, error: auth.error };
+    }
+    await ensureSchemaUpToDate();
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return { success: false, error: 'No se recibieron productos válidos para importar.' };
+    }
+
+    // Deduplicar por SKU para evitar conflicto duplicado dentro del mismo INSERT ... ON CONFLICT
+    const deduped = new Map<
+      string,
+      {
+        sku: string;
+        barcode: string | null;
+        description: string;
+        boxCost: string;
+        packQuantity: number;
+        unitCostCalculated: string;
+        location: string | null;
+        isActive: boolean;
+        updatedAt: Date;
+      }
+    >();
+
+    const now = new Date();
+    for (const raw of items) {
+      const sku = String(raw.sku || '').trim().slice(0, 100);
+      const description = String(raw.description || '').trim();
+      if (!sku || !description) continue;
+
+      const packQuantity = Math.max(1, parseInt(String(raw.packQuantity || '1'), 10) || 1);
+      const boxCostNum = Math.max(0, Number(raw.boxCost) || 0);
+      const unitCostNum =
+        raw.unitCostCalculated !== undefined && Number(raw.unitCostCalculated) > 0
+          ? Number(raw.unitCostCalculated)
+          : boxCostNum > 0
+          ? boxCostNum / packQuantity
+          : 0;
+
+      deduped.set(sku.toLowerCase(), {
+        sku,
+        barcode: raw.barcode ? String(raw.barcode).trim().slice(0, 100) || null : null,
+        description,
+        boxCost: boxCostNum.toFixed(2),
+        packQuantity,
+        unitCostCalculated: unitCostNum.toFixed(4),
+        location: raw.location ? String(raw.location).trim().slice(0, 100) || null : null,
+        isActive: true,
+        updatedAt: now,
+      });
+    }
+
+    const rows = Array.from(deduped.values());
+    if (rows.length === 0) {
+      return { success: false, error: 'Ninguna fila contenía SKU y descripción válidos.' };
+    }
+
+    const chunkSize = 100;
+    await db.transaction(async (tx) => {
+      for (let i = 0; i < rows.length; i += chunkSize) {
+        const chunk = rows.slice(i, i + chunkSize);
+        await tx
+          .insert(masterProducts)
+          .values(chunk)
+          .onConflictDoUpdate({
+            target: masterProducts.sku,
+            set: {
+              barcode: sql`excluded.barcode`,
+              description: sql`excluded.description`,
+              boxCost: sql`excluded.box_cost`,
+              packQuantity: sql`excluded.pack_quantity`,
+              unitCostCalculated: sql`excluded.unit_cost_calculated`,
+              location: sql`COALESCE(excluded.location, ${masterProducts.location})`,
+              isActive: true,
+              updatedAt: now,
+            },
+          });
+      }
+    });
+
+    await logLegalModification({
+      userId: auth.user.username,
+      userRole: auth.user.role,
+      actionType: 'master_catalog_imported',
+      entityType: 'master_products',
+      entityId: 'bulk_upsert',
+      previousValue: null,
+      newValue: { processedCount: rows.length, source: sourceLabel },
+      reason: `Carga/actualización masiva de ${rows.length} productos en Base Madre (${sourceLabel})`,
+    });
+
+    revalidatePath('/admin/master-products');
+    return { success: true, processedCount: rows.length };
+  } catch (err: unknown) {
+    console.error('Error en carga masiva de Base Madre:', err);
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Error al guardar en Base Madre',
+    };
+  }
+}
+
+/**
+ * Lista sesiones disponibles con su cantidad de ítems para alimentar la Base Madre.
+ */
+export async function listSessionsForMasterSyncAction(): Promise<{
+  success: boolean;
+  sessions: Array<{ id: string; title: string; itemCount: number; createdAt: string }>;
+  error?: string;
+}> {
+  try {
+    const auth = await requireServerAuth(['admin']);
+    if (!auth.ok) {
+      return { success: false, sessions: [], error: auth.error };
+    }
+    await ensureSchemaUpToDate();
+
+    const rows = await db
+      .select({
+        id: inventorySessions.id,
+        title: inventorySessions.title,
+        createdAt: inventorySessions.createdAt,
+        itemCount: sql<number>`count(${inventoryItems.id})::int`,
+      })
+      .from(inventorySessions)
+      .leftJoin(inventoryItems, eq(inventoryItems.sessionId, inventorySessions.id))
+      .groupBy(inventorySessions.id)
+      .orderBy(desc(inventorySessions.createdAt))
+      .limit(50);
+
+    return {
+      success: true,
+      sessions: rows.map((r) => ({
+        id: r.id,
+        title: r.title,
+        itemCount: Number(r.itemCount || 0),
+        createdAt: r.createdAt.toISOString(),
+      })),
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      sessions: [],
+      error: err instanceof Error ? err.message : 'Error al listar sesiones',
+    };
+  }
+}
+
+/**
+ * Alimenta/actualiza la Base Madre a partir de todos los ítems de una sesión existente.
+ */
+export async function syncMasterFromSessionAction(sessionId: string): Promise<{
+  success: boolean;
+  processedCount?: number;
+  error?: string;
+}> {
+  try {
+    const auth = await requireServerAuth(['admin']);
+    if (!auth.ok) {
+      return { success: false, error: auth.error };
+    }
+    await ensureSchemaUpToDate();
+
+    const [session] = await db
+      .select({ id: inventorySessions.id, title: inventorySessions.title })
+      .from(inventorySessions)
+      .where(eq(inventorySessions.id, sessionId))
+      .limit(1);
+
+    if (!session) {
+      return { success: false, error: 'Sesión no encontrada.' };
+    }
+
+    const items = await db
+      .select({
+        sku: inventoryItems.sku,
+        barcode: inventoryItems.barcode,
+        description: inventoryItems.description,
+        packQuantity: inventoryItems.packQuantity,
+        rawCost: inventoryItems.rawCost,
+        unitCostCalculated: inventoryItems.unitCostCalculated,
+        location: inventoryItems.location,
+      })
+      .from(inventoryItems)
+      .where(eq(inventoryItems.sessionId, sessionId));
+
+    if (items.length === 0) {
+      return { success: false, error: 'La sesión seleccionada no contiene productos.' };
+    }
+
+    const payload: MasterProductUpsertInput[] = items.map((it) => ({
+      sku: it.sku,
+      barcode: it.barcode,
+      description: it.description,
+      packQuantity: Math.max(1, it.packQuantity || 1),
+      boxCost: Number(it.rawCost) || 0,
+      unitCostCalculated: Number(it.unitCostCalculated) || 0,
+      location: it.location,
+    }));
+
+    return await bulkUpsertMasterProductsAction(payload, `Sesión: ${session.title}`);
+  } catch (err: unknown) {
+    console.error('Error sincronizando Base Madre desde sesión:', err);
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Error al sincronizar desde sesión',
+    };
+  }
 }

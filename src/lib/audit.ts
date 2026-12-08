@@ -65,13 +65,15 @@ export interface LegalModificationPayload {
     | 'security_password_changed'
     | 'security_account_unlocked'
     | 'discrepancy_approved'
-    | 'discrepancy_rejected';
+    | 'discrepancy_rejected'
+    | 'master_catalog_imported';
   entityType:
     | 'inventory_counts'
     | 'inventory_items'
     | 'inventory_novelties'
     | 'inventory_sessions'
     | 'inventory_discrepancies'
+    | 'master_products'
     | 'system';
   entityId: string;
   itemSku?: string;
