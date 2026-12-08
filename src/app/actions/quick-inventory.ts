@@ -130,17 +130,7 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
       payload.auditTitle?.trim() ||
       `Inventario Rápido - ${new Date().toLocaleDateString('es-ES')} (${payload.items.length} ítems)`;
 
-    // 1. Crear sesión de auditoría rápida formal
     const auditCreatedAt = payload.auditDate ? new Date(payload.auditDate) : new Date();
-    const [newSession] = await db
-      .insert(inventorySessions)
-      .values({
-        title: sessionTitle,
-        status: 'closed', // Se sella formalmente al completar
-        createdBy: effectiveUser,
-        createdAt: auditCreatedAt,
-      })
-      .returning();
 
     let totalTheoreticalFractions = 0;
     let totalPhysicalFractions = 0;
@@ -148,17 +138,21 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
     let totalShortageFractions = 0;
     let matchedCount = 0;
 
-    const auditSummaryItems: any[] = [];
+    const auditSummaryItems: Array<{
+      sku: string;
+      description: string;
+      factor: number;
+      externalStockDeclared: string;
+      physicalCounted: string;
+      diffFractions: number;
+      isMatched: boolean;
+    }> = [];
 
-    // 2. Insertar ítems y conteos físicos
-    for (const itemInput of payload.items) {
+    // Precalcular métricas y preparar filas para inserción atómica por lotes
+    const prepared = payload.items.map((itemInput) => {
       const factor = Math.max(1, itemInput.packQuantity || 1);
-
-      // Total teórico declarado según el sistema externo del usuario
       const theoreticalFractions = (itemInput.externalPacks * factor) + itemInput.externalLoose;
-      // Total físico contado realmente
       const physicalFractions = (itemInput.countedPacks * factor) + itemInput.countedLoose;
-
       const diff = physicalFractions - theoreticalFractions;
 
       totalTheoreticalFractions += theoreticalFractions;
@@ -179,77 +173,6 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
         ? itemInput.unitCost.toString()
         : (itemInput.boxCost ? (itemInput.boxCost / factor).toFixed(4) : '0');
 
-      // Insertar ítem en la nueva sesión
-      const [createdItem] = await db
-        .insert(inventoryItems)
-        .values({
-          sessionId: newSession.id,
-          sku: itemInput.sku,
-          barcode: itemInput.barcode || null,
-          description: itemInput.description,
-          systemStock: theoreticalFractions.toString(),
-          packQuantity: factor,
-          costBasis: 'unit',
-          rawCost: rawCostVal,
-          unitCostCalculated: unitCostVal,
-          location: itemInput.location || null,
-          batchNumber: itemInput.batchNumber || null,
-          expirationDate: itemInput.expirationDate ? new Date(itemInput.expirationDate) : null,
-          imageUrl: itemInput.imageUrl || null,
-          requiresRecount: diff !== 0,
-        })
-        .returning();
-
-      // Insertar conteo físico oficial
-      await db.insert(inventoryCounts).values({
-        sessionId: newSession.id,
-        itemId: createdItem.id,
-        inputQuantity: physicalFractions.toString(),
-        inputUnit: 'unit',
-        countedPacks: itemInput.countedPacks,
-        countedLoose: itemInput.countedLoose.toString(),
-        countedQuantity: physicalFractions.toString(),
-        locationScanned: itemInput.location || null,
-        batchNumber: itemInput.batchNumber || null,
-        expirationDate: itemInput.expirationDate ? new Date(itemInput.expirationDate) : null,
-        imageUrl: itemInput.imageUrl || null,
-        countedBy: effectiveUser,
-        inputMethod: 'manual',
-        isRecount: false,
-      });
-
-      // Actualizar ítem original SOLO si la sesión origen sigue abierta (respetando inmutabilidad de sesiones selladas)
-      if (
-        canUpdateSourceSession &&
-        itemInput.originalItemId &&
-        (Number(unitCostVal) > 0 || itemInput.batchNumber || itemInput.expirationDate || itemInput.imageUrl)
-      ) {
-        await db.update(inventoryItems).set({
-          rawCost: Number(rawCostVal) > 0 ? rawCostVal : undefined,
-          unitCostCalculated: Number(unitCostVal) > 0 ? unitCostVal : undefined,
-          batchNumber: itemInput.batchNumber || undefined,
-          expirationDate: itemInput.expirationDate ? new Date(itemInput.expirationDate) : undefined,
-          imageUrl: itemInput.imageUrl || undefined,
-        }).where(eq(inventoryItems.id, itemInput.originalItemId));
-      }
-
-      // Si tiene novedad reportada
-      if (itemInput.hasNovelty) {
-        const factor = Math.max(1, itemInput.packQuantity || 1);
-        const totalFractions = (itemInput.countedPacks * factor) + (itemInput.countedLoose || 0);
-        await db.insert(inventoryNovelties).values({
-          sessionId: newSession.id,
-          itemId: createdItem.id,
-          noveltyType: itemInput.noveltyType || 'novedad_fisica',
-          quantity: (totalFractions > 0 ? totalFractions : 1).toString(),
-          batchNumber: itemInput.batchNumber || null,
-          expirationDate: itemInput.expirationDate ? new Date(itemInput.expirationDate) : null,
-          imageUrl: itemInput.imageUrl || null,
-          notes: itemInput.noveltyNotes || 'Reporte de novedad física',
-          reportedBy: effectiveUser,
-        });
-      }
-
       auditSummaryItems.push({
         sku: itemInput.sku,
         description: itemInput.description,
@@ -259,29 +182,153 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
         diffFractions: diff,
         isMatched: diff === 0,
       });
-    }
 
-    // 3. Generar Sello Criptográfico SHA-256 de Cierre
-    const hashData = JSON.stringify({
-      sessionId: newSession.id,
-      operator: effectiveUser,
-      role: effectiveRole,
-      itemsCount: payload.items.length,
-      theoreticalTotal: totalTheoreticalFractions,
-      physicalTotal: totalPhysicalFractions,
-      timestamp: new Date().toISOString(),
+      return {
+        itemInput,
+        factor,
+        theoreticalFractions,
+        physicalFractions,
+        diff,
+        rawCostVal,
+        unitCostVal,
+        expDate: itemInput.expirationDate ? new Date(itemInput.expirationDate) : null,
+      };
     });
-    const closedHash = crypto.createHash('sha256').update(hashData).digest('hex');
 
-    await db
-      .update(inventorySessions)
-      .set({
-        closedAt: new Date(),
-        closedHash,
-      })
-      .where(eq(inventorySessions.id, newSession.id));
+    // Ejecutar toda la auditoría rápida dentro de una sola transacción SQL con inserciones por lotes
+    const { newSession, closedHash } = await db.transaction(async (tx) => {
+      const [createdSession] = await tx
+        .insert(inventorySessions)
+        .values({
+          title: sessionTitle,
+          status: 'closed',
+          createdBy: effectiveUser,
+          createdAt: auditCreatedAt,
+        })
+        .returning();
 
-    // 4. Asentar en la Bitácora Legal de Modificaciones
+      const chunkSize = 100;
+      const createdItemIds: string[] = [];
+
+      const itemRows = prepared.map((p) => ({
+        sessionId: createdSession.id,
+        sku: p.itemInput.sku,
+        barcode: p.itemInput.barcode || null,
+        description: p.itemInput.description,
+        systemStock: p.theoreticalFractions.toString(),
+        packQuantity: p.factor,
+        costBasis: 'unit',
+        rawCost: p.rawCostVal,
+        unitCostCalculated: p.unitCostVal,
+        location: p.itemInput.location || null,
+        batchNumber: p.itemInput.batchNumber || null,
+        expirationDate: p.expDate,
+        imageUrl: p.itemInput.imageUrl || null,
+        requiresRecount: p.diff !== 0,
+      }));
+
+      for (let i = 0; i < itemRows.length; i += chunkSize) {
+        const inserted = await tx
+          .insert(inventoryItems)
+          .values(itemRows.slice(i, i + chunkSize))
+          .returning({ id: inventoryItems.id });
+        for (const row of inserted) {
+          createdItemIds.push(row.id);
+        }
+      }
+
+      const countRows = prepared.map((p, idx) => ({
+        sessionId: createdSession.id,
+        itemId: createdItemIds[idx],
+        inputQuantity: p.physicalFractions.toString(),
+        inputUnit: 'unit',
+        countedPacks: p.itemInput.countedPacks,
+        countedLoose: p.itemInput.countedLoose.toString(),
+        countedQuantity: p.physicalFractions.toString(),
+        locationScanned: p.itemInput.location || null,
+        batchNumber: p.itemInput.batchNumber || null,
+        expirationDate: p.expDate,
+        imageUrl: p.itemInput.imageUrl || null,
+        countedBy: effectiveUser,
+        inputMethod: 'manual',
+        isRecount: false,
+      }));
+
+      for (let i = 0; i < countRows.length; i += chunkSize) {
+        await tx.insert(inventoryCounts).values(countRows.slice(i, i + chunkSize));
+      }
+
+      const noveltyRows = prepared
+        .map((p, idx) => {
+          if (!p.itemInput.hasNovelty) return null;
+          const totalFractions = (p.itemInput.countedPacks * p.factor) + (p.itemInput.countedLoose || 0);
+          return {
+            sessionId: createdSession.id,
+            itemId: createdItemIds[idx],
+            noveltyType: p.itemInput.noveltyType || 'novedad_fisica',
+            quantity: (totalFractions > 0 ? totalFractions : 1).toString(),
+            batchNumber: p.itemInput.batchNumber || null,
+            expirationDate: p.expDate,
+            imageUrl: p.itemInput.imageUrl || null,
+            notes: p.itemInput.noveltyNotes || 'Reporte de novedad física',
+            reportedBy: effectiveUser,
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null);
+
+      for (let i = 0; i < noveltyRows.length; i += chunkSize) {
+        await tx.insert(inventoryNovelties).values(noveltyRows.slice(i, i + chunkSize));
+      }
+
+      // Actualizar ítems originales SOLO si la sesión origen sigue abierta
+      if (canUpdateSourceSession) {
+        for (const p of prepared) {
+          if (
+            p.itemInput.originalItemId &&
+            (Number(p.unitCostVal) > 0 || p.itemInput.batchNumber || p.itemInput.expirationDate || p.itemInput.imageUrl)
+          ) {
+            await tx
+              .update(inventoryItems)
+              .set({
+                rawCost: Number(p.rawCostVal) > 0 ? p.rawCostVal : undefined,
+                unitCostCalculated: Number(p.unitCostVal) > 0 ? p.unitCostVal : undefined,
+                batchNumber: p.itemInput.batchNumber || undefined,
+                expirationDate: p.expDate || undefined,
+                imageUrl: p.itemInput.imageUrl || undefined,
+              })
+              .where(eq(inventoryItems.id, p.itemInput.originalItemId));
+          }
+        }
+      }
+
+      // Generar Sello Criptográfico SHA-256 de Cierre sobre el resumen determinístico completo
+      const closedAt = new Date();
+      const hashData = JSON.stringify({
+        sessionId: createdSession.id,
+        operator: effectiveUser,
+        role: effectiveRole,
+        itemsCount: payload.items.length,
+        theoreticalTotal: totalTheoreticalFractions,
+        physicalTotal: totalPhysicalFractions,
+        totalSurplusFractions,
+        totalShortageFractions,
+        itemsSummary: auditSummaryItems,
+        timestamp: closedAt.toISOString(),
+      });
+      const hash = crypto.createHash('sha256').update(hashData).digest('hex');
+
+      await tx
+        .update(inventorySessions)
+        .set({
+          closedAt,
+          closedHash: hash,
+        })
+        .where(eq(inventorySessions.id, createdSession.id));
+
+      return { newSession: createdSession, closedHash: hash };
+    });
+
+    // Asentar en la Bitácora Legal de Modificaciones
     await logLegalModification({
       sessionId: newSession.id,
       userId: effectiveUser,

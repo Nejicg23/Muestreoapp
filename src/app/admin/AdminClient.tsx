@@ -340,6 +340,13 @@ export default function AdminClient({ initialData }: { initialData: AdminData })
             <span className="truncate">Onboarding</span>
           </Link>
           <Link
+            href="/admin/master-products"
+            className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 border border-slate-700 flex items-center justify-center gap-2 transition-all"
+          >
+            <Database className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="truncate">Base Madre</span>
+          </Link>
+          <Link
             href="/importar"
             className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 border border-slate-700 flex items-center justify-center gap-2 transition-all"
           >

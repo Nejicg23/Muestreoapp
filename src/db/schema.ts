@@ -9,6 +9,7 @@ import {
     integer,
     boolean,
     index,
+    uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 // 1. SESIÓN DE INVENTARIO
@@ -85,29 +86,39 @@ export const inventoryCounts = pgTable(
         inputMethod: varchar('input_method', { length: 30 }).default('scanner').notNull(),
         isRecount: boolean('is_recount').default(false).notNull(),
         recountAuthorizedBy: varchar('recount_authorized_by', { length: 100 }),
+        clientUuid: varchar('client_uuid', { length: 64 }),
         countedAt: timestamp('counted_at', { withTimezone: true }).defaultNow().notNull(),
     },
     (table) => [
         index('counts_session_item_idx').on(table.sessionId, table.itemId),
+        uniqueIndex('counts_client_uuid_uq').on(table.clientUuid),
     ]
 );
 
 // 4. REGISTRO DE NOVEDADES
-export const inventoryNovelties = pgTable('inventory_novelties', {
-    id: uuid('id').defaultRandom().primaryKey(),
-    sessionId: uuid('session_id')
-        .references(() => inventorySessions.id, { onDelete: 'cascade' })
-        .notNull(),
-    itemId: uuid('item_id').references(() => inventoryItems.id, { onDelete: 'cascade' }),
-    noveltyType: varchar('novelty_type', { length: 50 }).notNull(),
-    quantity: numeric('quantity', { precision: 12, scale: 2 }).notNull(),
-    batchNumber: varchar('batch_number', { length: 50 }),
-    expirationDate: timestamp('expiration_date', { mode: 'date' }),
-    imageUrl: text('image_url'),
-    notes: text('notes'),
-    reportedBy: varchar('reported_by', { length: 100 }).notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-});
+export const inventoryNovelties = pgTable(
+    'inventory_novelties',
+    {
+        id: uuid('id').defaultRandom().primaryKey(),
+        sessionId: uuid('session_id')
+            .references(() => inventorySessions.id, { onDelete: 'cascade' })
+            .notNull(),
+        itemId: uuid('item_id').references(() => inventoryItems.id, { onDelete: 'cascade' }),
+        noveltyType: varchar('novelty_type', { length: 50 }).notNull(),
+        quantity: numeric('quantity', { precision: 12, scale: 2 }).notNull(),
+        batchNumber: varchar('batch_number', { length: 50 }),
+        expirationDate: timestamp('expiration_date', { mode: 'date' }),
+        imageUrl: text('image_url'),
+        notes: text('notes'),
+        reportedBy: varchar('reported_by', { length: 100 }).notNull(),
+        clientUuid: varchar('client_uuid', { length: 64 }),
+        createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    },
+    (table) => [
+        index('novelties_session_idx').on(table.sessionId),
+        uniqueIndex('novelties_client_uuid_uq').on(table.clientUuid),
+    ]
+);
 
 // 5. AUDITORÍA DE BÚSQUEDAS
 export const auditSearchLogs = pgTable(

@@ -56,17 +56,19 @@ export async function executeTotalSystemWipeAction(payload: {
       };
     }
 
-    // 1. Contar sesiones existentes para el registro
-    const [countRow] = await db.execute(sql`SELECT count(*) as total FROM inventory_sessions`);
-    const totalSessionsBefore = Number((countRow as any)?.total || 0);
+    // 1 y 2. Contar sesiones existentes y ejecutar borrado completo dentro de una transacción atómica
+    const totalSessionsBefore = await db.transaction(async (tx) => {
+      const [countRow] = await tx.execute(sql`SELECT count(*) as total FROM inventory_sessions`);
+      const total = Number((countRow as any)?.total || 0);
 
-    // 2. Ejecutar borrado en cascada
-    // Al borrar inventory_sessions, PostgreSQL borra por cascada: items, counts y novelties
-    await db.delete(inventoryNovelties);
-    await db.delete(inventoryCounts);
-    await db.delete(inventoryItems);
-    await db.delete(inventorySessions);
-    await db.delete(auditSearchLogs);
+      await tx.delete(inventoryNovelties);
+      await tx.delete(inventoryCounts);
+      await tx.delete(inventoryItems);
+      await tx.delete(inventorySessions);
+      await tx.delete(auditSearchLogs);
+
+      return total;
+    });
 
     // 3. Registrar el evento en la Bitácora Legal Inmutable
     await logLegalModification({
@@ -161,36 +163,37 @@ export async function initializeOnboardingDatabaseAction(
         ? `Base Maestra General - ${new Date().toLocaleDateString('es-ES')}`
         : `Base Temporal de Muestreo - ${new Date().toLocaleDateString('es-ES')}`);
 
-    // 1. Crear la sesión inicial
-    const [newSession] = await db
-      .insert(inventorySessions)
-      .values({
-        title,
-        status: 'in_progress',
-        createdBy: effectiveUser,
-      })
-      .returning();
+    // 1 y 2. Crear sesión inicial e insertar ítems en lotes dentro de una transacción atómica
+    const newSession = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(inventorySessions)
+        .values({
+          title,
+          status: 'in_progress',
+          createdBy: effectiveUser,
+        })
+        .returning();
 
-    // 2. Insertar los ítems
-    const itemsToInsert = payload.items.map((i) => ({
-      sessionId: newSession.id,
-      sku: i.sku,
-      barcode: null,
-      description: i.description,
-      systemStock: i.systemStock.toString(),
-      packQuantity: Math.max(1, i.packQuantity || 1),
-      costBasis: 'pack',
-      rawCost: (i.boxCost || 0).toString(),
-      unitCostCalculated: (i.unitCostCalculated || 0).toString(),
-      location: i.location || (payload.databaseType === 'master' ? 'Almacén Central' : 'Zona Temporal'),
-    }));
+      const itemsToInsert = payload.items.map((i) => ({
+        sessionId: created.id,
+        sku: i.sku,
+        barcode: null,
+        description: i.description,
+        systemStock: i.systemStock.toString(),
+        packQuantity: Math.max(1, i.packQuantity || 1),
+        costBasis: 'pack',
+        rawCost: (i.boxCost || 0).toString(),
+        unitCostCalculated: (i.unitCostCalculated || 0).toString(),
+        location: i.location || (payload.databaseType === 'master' ? 'Almacén Central' : 'Zona Temporal'),
+      }));
 
-    // Inserción en bloques de 100 para alta eficiencia
-    const chunkSize = 100;
-    for (let i = 0; i < itemsToInsert.length; i += chunkSize) {
-      const chunk = itemsToInsert.slice(i, i + chunkSize);
-      await db.insert(inventoryItems).values(chunk);
-    }
+      const chunkSize = 100;
+      for (let i = 0; i < itemsToInsert.length; i += chunkSize) {
+        await tx.insert(inventoryItems).values(itemsToInsert.slice(i, i + chunkSize));
+      }
+
+      return created;
+    });
 
     // 3. Registrar en bitácora legal
     await logLegalModification({

@@ -2,6 +2,7 @@ import React from 'react';
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import BottomNav from '@/app/components/BottomNav';
+import { getCurrentUser } from '@/lib/auth';
 
 export const metadata: Metadata = {
   title: 'StockSync Pro | Control de Inventario y Conteo Físico',
@@ -16,18 +17,20 @@ export const viewport: Viewport = {
   themeColor: '#0F0F17',
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const currentUser = await getCurrentUser();
+
   return (
     <html lang="es">
       <body>
         <main className="min-h-dvh">
           {children}
         </main>
-        <BottomNav />
+        <BottomNav initialRole={currentUser?.role ?? null} />
       </body>
     </html>
   );

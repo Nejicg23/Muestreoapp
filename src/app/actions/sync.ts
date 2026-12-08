@@ -296,16 +296,17 @@ export async function syncOfflineBatch(payload: {
 
     const effectiveUser = user.fullName || user.username;
     const canRecount = user.role === 'admin' || user.role === 'auditor';
-    const insertedCounts = [];
-    const insertedNovelties = [];
+    const chunkSize = 100;
 
-    // Procesar conteos
-    if (payload.counts && payload.counts.length > 0) {
-      for (const c of payload.counts) {
-        const isRecountAllowed = Boolean(c.isRecount) && canRecount;
-        const [res] = await db
-          .insert(inventoryCounts)
-          .values({
+    // Inserción transaccional por lotes con idempotencia garantizada por client_uuid
+    const { syncedCountsCount, syncedNoveltiesCount } = await db.transaction(async (tx) => {
+      let countsInserted = 0;
+      let noveltiesInserted = 0;
+
+      if (payload.counts && payload.counts.length > 0) {
+        const countRows = payload.counts.map((c) => {
+          const isRecountAllowed = Boolean(c.isRecount) && canRecount;
+          return {
             sessionId: payload.sessionId,
             itemId: c.itemId,
             inputQuantity: c.inputQuantity.toString(),
@@ -318,38 +319,55 @@ export async function syncOfflineBatch(payload: {
             inputMethod: c.inputMethod || 'scanner',
             isRecount: isRecountAllowed,
             recountAuthorizedBy: isRecountAllowed ? effectiveUser : null,
+            clientUuid: c.clientUuid ? c.clientUuid.trim().slice(0, 64) : null,
             countedAt: new Date(c.countedAt || Date.now()),
-          })
-          .returning();
-        insertedCounts.push(res);
-      }
-    }
+          };
+        });
 
-    // Procesar novedades
-    if (payload.novelties && payload.novelties.length > 0) {
-      for (const n of payload.novelties) {
-        const [res] = await db
-          .insert(inventoryNovelties)
-          .values({
-            sessionId: payload.sessionId,
-            itemId: n.itemId,
-            noveltyType: n.noveltyType,
-            quantity: n.quantity.toString(),
-            batchNumber: n.batchNumber || null,
-            expirationDate: n.expirationDate ? new Date(n.expirationDate) : null,
-            notes: n.notes || null,
-            reportedBy: effectiveUser,
-            createdAt: new Date(n.createdAt || Date.now()),
-          })
-          .returning();
-        insertedNovelties.push(res);
+        for (let i = 0; i < countRows.length; i += chunkSize) {
+          const inserted = await tx
+            .insert(inventoryCounts)
+            .values(countRows.slice(i, i + chunkSize))
+            .onConflictDoNothing({ target: inventoryCounts.clientUuid })
+            .returning({ id: inventoryCounts.id });
+          countsInserted += inserted.length;
+        }
       }
-    }
+
+      if (payload.novelties && payload.novelties.length > 0) {
+        const noveltyRows = payload.novelties.map((n) => ({
+          sessionId: payload.sessionId,
+          itemId: n.itemId,
+          noveltyType: n.noveltyType,
+          quantity: n.quantity.toString(),
+          batchNumber: n.batchNumber || null,
+          expirationDate: n.expirationDate ? new Date(n.expirationDate) : null,
+          notes: n.notes || null,
+          reportedBy: effectiveUser,
+          clientUuid: n.clientUuid ? n.clientUuid.trim().slice(0, 64) : null,
+          createdAt: new Date(n.createdAt || Date.now()),
+        }));
+
+        for (let i = 0; i < noveltyRows.length; i += chunkSize) {
+          const inserted = await tx
+            .insert(inventoryNovelties)
+            .values(noveltyRows.slice(i, i + chunkSize))
+            .onConflictDoNothing({ target: inventoryNovelties.clientUuid })
+            .returning({ id: inventoryNovelties.id });
+          noveltiesInserted += inserted.length;
+        }
+      }
+
+      return {
+        syncedCountsCount: countsInserted,
+        syncedNoveltiesCount: noveltiesInserted,
+      };
+    });
 
     return {
       success: true,
-      syncedCountsCount: insertedCounts.length,
-      syncedNoveltiesCount: insertedNovelties.length,
+      syncedCountsCount,
+      syncedNoveltiesCount,
     };
   } catch (error: any) {
     console.error('Error al sincronizar batch offline:', error);

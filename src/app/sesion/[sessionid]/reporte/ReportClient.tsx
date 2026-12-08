@@ -55,6 +55,7 @@ import {
 import { closeInventorySession } from '@/app/actions/sync';
 import { updateItemImage } from '@/app/conteo/[sessionid]/actions';
 import { compressAndConvertToBase64 } from '@/lib/image-helper';
+import QrCode from '@/app/components/QrCode';
 
 interface Props {
   session: {
@@ -716,8 +717,8 @@ export default function ReportClient({
                   {publicShareUrl}
                 </a>
               </div>
-              <img
-                src={`https://api.qrserver.com/v1/create-qr-code/?size=90x90&data=${encodeURIComponent(publicShareUrl)}`}
+              <QrCode
+                value={publicShareUrl}
                 alt="QR Informe en Línea"
                 className="w-16 h-16 border border-slate-300 rounded p-0.5 bg-white shrink-0"
               />
@@ -2272,10 +2273,10 @@ export default function ReportClient({
                       Abrir versión interactiva completa
                     </a>
                   </div>
-                  <img
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=64x64&data=${encodeURIComponent(publicShareUrl)}`}
+                  <QrCode
+                    value={publicShareUrl}
                     alt="QR"
-                    className="w-11 h-11 border border-slate-200 rounded p-0.5 shrink-0"
+                    className="w-11 h-11 border border-slate-200 rounded p-0.5 bg-white shrink-0"
                   />
                 </div>
               )}
@@ -2397,10 +2398,10 @@ export default function ReportClient({
                       Abrir versión interactiva completa
                     </a>
                   </div>
-                  <img
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=64x64&data=${encodeURIComponent(publicShareUrl)}`}
+                  <QrCode
+                    value={publicShareUrl}
                     alt="QR"
-                    className="w-11 h-11 border border-slate-200 rounded p-0.5 shrink-0"
+                    className="w-11 h-11 border border-slate-200 rounded p-0.5 bg-white shrink-0"
                   />
                 </div>
               )}
@@ -2896,8 +2897,8 @@ export default function ReportClient({
             </div>
 
             <div className="p-4 rounded-2xl bg-[#1a1a1a] border border-[#2c2c2c] flex flex-col sm:flex-row items-center gap-4">
-              <img
-                src={`https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=${encodeURIComponent(publicShareUrl)}`}
+              <QrCode
+                value={publicShareUrl}
                 alt="QR del Informe"
                 className="w-28 h-28 rounded-xl border-2 border-white p-1 bg-white shrink-0 shadow-md"
               />

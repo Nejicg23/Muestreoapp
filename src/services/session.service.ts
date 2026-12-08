@@ -6,7 +6,6 @@ import {
   inventoryItems,
   inventoryCounts,
   inventoryNovelties,
-  auditModifications,
 } from '@/db/schema';
 import { eq, desc } from 'drizzle-orm';
 import { getCurrentUser } from '@/lib/auth';
@@ -84,111 +83,128 @@ export async function duplicateSession(
       .where(eq(inventoryNovelties.sessionId, sourceSessionId))
       .orderBy(desc(inventoryNovelties.createdAt));
 
-    // 4. Crear nueva sesión
+    // 4-7. Crear nueva sesión y copiar ítems, conteos y novedades por lotes dentro de una transacción atómica
     const title =
       newTitle?.trim() ||
       `Copia de ${sourceSession.title} - ${new Date().toLocaleDateString('es-ES')}`;
 
-    const [newSession] = await db
-      .insert(inventorySessions)
-      .values({
-        title,
-        status: 'in_progress',
-        createdBy: user.fullName || user.username,
-        createdAt: new Date(),
-      })
-      .returning();
+    const { newSession, itemsInserted, countsInserted, noveltiesInserted } = await db.transaction(async (tx) => {
+      const [createdSession] = await tx
+        .insert(inventorySessions)
+        .values({
+          title,
+          status: 'in_progress',
+          createdBy: user.fullName || user.username,
+          createdAt: new Date(),
+        })
+        .returning();
 
-    // 5. Mapear IDs de ítems viejos -> nuevos
-    const itemIdMap = new Map<string, string>();
+      const itemIdMap = new Map<string, string>();
+      const chunkSize = 100;
+      let totalItems = 0;
 
-    // Insertar ítems en bloques para no exceder límites de parámetros
-    const chunkSize = 100;
-    let itemsInserted = 0;
+      for (let i = 0; i < sourceItems.length; i += chunkSize) {
+        const chunk = sourceItems.slice(i, i + chunkSize);
+        const itemsToInsert = chunk.map((item) => ({
+          sessionId: createdSession.id,
+          sku: item.sku,
+          barcode: item.barcode,
+          description: item.description,
+          systemStock: item.systemStock,
+          packQuantity: item.packQuantity,
+          costBasis: item.costBasis,
+          rawCost: item.rawCost,
+          unitCostCalculated: item.unitCostCalculated,
+          location: item.location,
+          batchNumber: item.batchNumber,
+          expirationDate: item.expirationDate,
+          imageUrl: item.imageUrl,
+          rawMetadata: item.rawMetadata,
+          requiresRecount: false,
+          createdAt: new Date(),
+        }));
 
-    for (let i = 0; i < sourceItems.length; i += chunkSize) {
-      const chunk = sourceItems.slice(i, i + chunkSize);
-      const itemsToInsert = chunk.map((item) => ({
-        sessionId: newSession.id,
-        sku: item.sku,
-        barcode: item.barcode,
-        description: item.description,
-        systemStock: item.systemStock,
-        packQuantity: item.packQuantity,
-        costBasis: item.costBasis,
-        rawCost: item.rawCost,
-        unitCostCalculated: item.unitCostCalculated,
-        location: item.location,
-        batchNumber: item.batchNumber,
-        expirationDate: item.expirationDate,
-        imageUrl: item.imageUrl,
-        rawMetadata: item.rawMetadata,
-        requiresRecount: false, // Al duplicar, se marca como sin requerir reconteo inicial
-        createdAt: new Date(),
-      }));
+        const inserted = await tx
+          .insert(inventoryItems)
+          .values(itemsToInsert)
+          .returning({ id: inventoryItems.id });
 
-      const inserted = await db.insert(inventoryItems).values(itemsToInsert).returning();
-      for (const [index, insertedItem] of inserted.entries()) {
-        const oldId = chunk[index].id;
-        itemIdMap.set(oldId, insertedItem.id);
-        itemsInserted++;
+        for (const [index, insertedItem] of inserted.entries()) {
+          itemIdMap.set(chunk[index].id, insertedItem.id);
+          totalItems++;
+        }
       }
-    }
 
-    // 6. Insertar conteos físicos referenciando los nuevos itemIds
-    let countsInserted = 0;
-    for (const count of sourceCounts) {
-      const newItemId = itemIdMap.get(count.itemId);
-      if (!newItemId) continue;
+      // Copiar conteos físicos en lotes preservando metadatos y autoría originales
+      const countRows = sourceCounts
+        .map((c) => {
+          const newItemId = itemIdMap.get(c.itemId);
+          if (!newItemId) return null;
+          return {
+            sessionId: createdSession.id,
+            itemId: newItemId,
+            inputQuantity: c.inputQuantity,
+            inputUnit: c.inputUnit,
+            countedPacks: c.countedPacks,
+            countedLoose: c.countedLoose,
+            countedQuantity: c.countedQuantity,
+            locationScanned: c.locationScanned,
+            batchNumber: c.batchNumber,
+            expirationDate: c.expirationDate,
+            imageUrl: c.imageUrl,
+            countedBy: c.countedBy,
+            inputMethod: c.inputMethod,
+            isRecount: c.isRecount,
+            recountAuthorizedBy: c.recountAuthorizedBy,
+            clientUuid: null,
+            countedAt: c.countedAt,
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null);
 
-      await db.insert(inventoryCounts).values({
-        sessionId: newSession.id,
-        itemId: newItemId,
-        inputQuantity: count.inputQuantity,
-        inputUnit: count.inputUnit,
-        countedPacks: count.countedPacks,
-        countedLoose: count.countedLoose,
-        countedQuantity: count.countedQuantity,
-        locationScanned: count.locationScanned,
-        batchNumber: count.batchNumber,
-        expirationDate: count.expirationDate,
-        imageUrl: count.imageUrl,
-        countedBy: user.fullName || user.username,
-        inputMethod: count.inputMethod,
-        isRecount: true, // Al duplicar, los conteos se heredan como reconteos de referencia
-        recountAuthorizedBy: user.username,
-        countedAt: new Date(),
-      });
-      countsInserted++;
-    }
+      for (let i = 0; i < countRows.length; i += chunkSize) {
+        await tx.insert(inventoryCounts).values(countRows.slice(i, i + chunkSize));
+      }
 
-    // 7. Insertar novedades referenciando los nuevos itemIds
-    let noveltiesInserted = 0;
-    for (const novelty of sourceNovelties) {
-      const newItemId = novelty.itemId ? itemIdMap.get(novelty.itemId) : null;
-      if (novelty.itemId && !newItemId) continue;
+      // Copiar novedades en lotes preservando autoría y fechas originales
+      const noveltyRows = sourceNovelties
+        .map((n) => {
+          const newItemId = n.itemId ? itemIdMap.get(n.itemId) ?? null : null;
+          if (n.itemId && !newItemId) return null;
+          return {
+            sessionId: createdSession.id,
+            itemId: newItemId,
+            noveltyType: n.noveltyType,
+            quantity: n.quantity,
+            batchNumber: n.batchNumber,
+            expirationDate: n.expirationDate,
+            imageUrl: n.imageUrl,
+            notes: n.notes,
+            reportedBy: n.reportedBy,
+            clientUuid: null,
+            createdAt: n.createdAt,
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null);
 
-      await db.insert(inventoryNovelties).values({
-        sessionId: newSession.id,
-        itemId: newItemId,
-        noveltyType: novelty.noveltyType,
-        quantity: novelty.quantity,
-        batchNumber: novelty.batchNumber,
-        expirationDate: novelty.expirationDate,
-        imageUrl: novelty.imageUrl,
-        notes: novelty.notes,
-        reportedBy: user.fullName || user.username,
-        createdAt: new Date(),
-      });
-      noveltiesInserted++;
-    }
+      for (let i = 0; i < noveltyRows.length; i += chunkSize) {
+        await tx.insert(inventoryNovelties).values(noveltyRows.slice(i, i + chunkSize));
+      }
+
+      return {
+        newSession: createdSession,
+        itemsInserted: totalItems,
+        countsInserted: countRows.length,
+        noveltiesInserted: noveltyRows.length,
+      };
+    });
 
     // 8. Registrar en bitácora legal
     await logLegalModification({
       sessionId: newSession.id,
       userId: user.username,
       userRole: user.role,
-      actionType: 'recount_adjustment',
+      actionType: 'session_duplicated',
       entityType: 'inventory_sessions',
       entityId: newSession.id,
       previousValue: {

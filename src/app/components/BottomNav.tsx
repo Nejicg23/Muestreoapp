@@ -1,24 +1,51 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Layers, Smartphone, Upload, Shield, AlertTriangle } from "lucide-react";
+import { Layers, Smartphone, Upload, Shield, AlertTriangle, FileText } from "lucide-react";
+import { checkCurrentUser } from "@/app/actions/auth";
 
-const navItems = [
+type UserRole = "admin" | "auditor" | "operator" | null;
+
+const baseNavItems = [
   { href: "/", icon: Layers, label: "Sesiones" },
   { href: "/inventario-rapido", icon: Smartphone, label: "Rápido" },
   { href: "/novedades", icon: AlertTriangle, label: "Novedades" },
   { href: "/importar", icon: Upload, label: "Importar" },
-  { href: "/admin", icon: Shield, label: "Admin" },
 ];
 
-export default function BottomNav() {
+export default function BottomNav({ initialRole = null }: { initialRole?: UserRole }) {
   const pathname = usePathname();
+  const [clientRole, setClientRole] = useState<UserRole | undefined>(undefined);
+  const role = clientRole !== undefined ? clientRole : initialRole;
+
+  useEffect(() => {
+    if (pathname === "/login" || pathname?.startsWith("/compartir")) return;
+    let cancelled = false;
+    checkCurrentUser()
+      .then((user) => {
+        if (!cancelled) {
+          setClientRole(user?.role ?? null);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [pathname]);
 
   // No mostrar navegación en login ni en reportes públicos compartidos
   if (pathname === "/login" || pathname?.startsWith("/compartir")) {
     return null;
   }
+
+  const trailingItem =
+    role === "admin"
+      ? { href: "/admin", icon: Shield, label: "Admin" }
+      : { href: "/reportes", icon: FileText, label: "Reportes" };
+
+  const navItems = [...baseNavItems, trailingItem];
 
   return (
     <nav

@@ -3,18 +3,28 @@
 import { db } from '@/db';
 import { masterProducts } from '@/db/schema';
 import { getCurrentUser } from '@/lib/auth';
-import { eq, and } from 'drizzle-orm';
+import { eq, desc } from 'drizzle-orm';
 
-// 1. Listar productos de la base madre (solo activos por defecto)
-export async function listMasterProducts(activeOnly: boolean = true) {
+// 1. Listar productos de la base madre (solo activos por defecto, con límite seguro)
+export async function listMasterProducts(activeOnly: boolean = true, limit: number = 500) {
   const user = await getCurrentUser();
   if (!user) {
     throw new Error('No autorizado');
   }
 
+  const safeLimit = Math.min(Math.max(1, limit), 2000);
   const query = activeOnly
-    ? db.select().from(masterProducts).where(eq(masterProducts.isActive, true))
-    : db.select().from(masterProducts);
+    ? db
+        .select()
+        .from(masterProducts)
+        .where(eq(masterProducts.isActive, true))
+        .orderBy(desc(masterProducts.updatedAt))
+        .limit(safeLimit)
+    : db
+        .select()
+        .from(masterProducts)
+        .orderBy(desc(masterProducts.updatedAt))
+        .limit(safeLimit);
 
   const data = await query;
   
@@ -80,10 +90,11 @@ export async function createMasterProduct(data: {
   };
 }
 
-// 3. Comparar items importados contra la base madre
+// 3. Comparar items importados contra la base madre (1 sola consulta SQL + índices en memoria O(1))
 export async function compareImportedItemsWithMaster(
   importedItems: Array<{
     sku: string;
+    barcode?: string;
     description: string;
     boxCost: number;
     packQuantity: number;
@@ -94,59 +105,83 @@ export async function compareImportedItemsWithMaster(
     throw new Error('No autorizado');
   }
 
-  const results: any[] = [];
+  if (!importedItems || importedItems.length === 0) {
+    return [];
+  }
 
-  for (const item of importedItems) {
-    // Buscar coincidencia exacta por SKU con operador de Drizzle correcto
-    const exactMatch = await db
-      .select()
-      .from(masterProducts)
-      .where(and(eq(masterProducts.sku, item.sku), eq(masterProducts.isActive, true)))
-      .limit(1);
-    
-    if (exactMatch && exactMatch.length > 0) {
-      results.push({
-        masterProduct: {
-          ...exactMatch[0],
-          boxCost: Number(exactMatch[0].boxCost),
-          unitCostCalculated: exactMatch[0].unitCostCalculated ? Number(exactMatch[0].unitCostCalculated) : undefined,
-        },
-        importedItem: item,
-        matchType: 'exact_sku',
-      });
-      continue;
-    }
+  // Cargar catálogo maestro activo UNA sola vez (elimina N+1 y full table scans dentro del bucle)
+  const activeMasters = await db
+    .select()
+    .from(masterProducts)
+    .where(eq(masterProducts.isActive, true));
 
-    // Búsqueda difusa por descripción
-    const allMatches = await db
-      .select()
-      .from(masterProducts)
-      .where(eq(masterProducts.isActive, true));
+  const formatMaster = (mp: (typeof activeMasters)[number]) => ({
+    ...mp,
+    boxCost: Number(mp.boxCost),
+    unitCostCalculated: mp.unitCostCalculated ? Number(mp.unitCostCalculated) : undefined,
+  });
 
-    const fuzzyMatches = allMatches.filter((mp) =>
-      mp.description.toLowerCase().includes(item.description.toLowerCase())
-    );
+  const bySku = new Map<string, (typeof activeMasters)[number]>();
+  const byBarcode = new Map<string, (typeof activeMasters)[number]>();
+  const normalizedDescriptions: Array<{
+    descLower: string;
+    record: (typeof activeMasters)[number];
+  }> = [];
 
-    if (fuzzyMatches.length > 0) {
-      results.push({
-        masterProduct: {
-          ...fuzzyMatches[0],
-          boxCost: Number(fuzzyMatches[0].boxCost),
-          unitCostCalculated: fuzzyMatches[0].unitCostCalculated ? Number(fuzzyMatches[0].unitCostCalculated) : undefined,
-        },
-        importedItem: item,
-        matchType: 'fuzzy_description',
-      });
-      continue;
-    }
+  for (const mp of activeMasters) {
+    const skuKey = mp.sku.trim().toLowerCase();
+    if (skuKey) bySku.set(skuKey, mp);
 
-    // No hay coincidencia
-    results.push({
-      masterProduct: null,
-      importedItem: item,
-      matchType: 'no_match',
+    const barcodeKey = mp.barcode?.trim().toLowerCase();
+    if (barcodeKey) byBarcode.set(barcodeKey, mp);
+
+    normalizedDescriptions.push({
+      descLower: mp.description.toLowerCase(),
+      record: mp,
     });
   }
 
-  return results;
+  return importedItems.map((item) => {
+    const skuKey = item.sku?.trim().toLowerCase() || '';
+    const barcodeKey = item.barcode?.trim().toLowerCase() || '';
+
+    // 1. Coincidencia exacta por SKU (O(1))
+    const exactSku = skuKey ? bySku.get(skuKey) : undefined;
+    if (exactSku) {
+      return {
+        masterProduct: formatMaster(exactSku),
+        importedItem: item,
+        matchType: 'exact_sku' as const,
+      };
+    }
+
+    // 2. Coincidencia exacta por código de barras (O(1))
+    const exactBarcode = barcodeKey ? byBarcode.get(barcodeKey) : undefined;
+    if (exactBarcode) {
+      return {
+        masterProduct: formatMaster(exactBarcode),
+        importedItem: item,
+        matchType: 'barcode' as const,
+      };
+    }
+
+    // 3. Coincidencia difusa por descripción en memoria
+    const descLower = item.description?.trim().toLowerCase() || '';
+    if (descLower.length >= 3) {
+      const fuzzy = normalizedDescriptions.find((entry) => entry.descLower.includes(descLower));
+      if (fuzzy) {
+        return {
+          masterProduct: formatMaster(fuzzy.record),
+          importedItem: item,
+          matchType: 'fuzzy_description' as const,
+        };
+      }
+    }
+
+    return {
+      masterProduct: null,
+      importedItem: item,
+      matchType: 'no_match' as const,
+    };
+  });
 }

@@ -59,6 +59,7 @@ export interface LegalModificationPayload {
     | 'novelty_reported'
     | 'cross_check_requested'
     | 'session_closed'
+    | 'session_duplicated'
     | 'system_wipe'
     | 'onboarding_database_initialization'
     | 'security_password_changed'

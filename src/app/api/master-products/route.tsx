@@ -1,13 +1,13 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/db';
 import { masterProducts } from '@/db/schema';
-import { getCurrentUser } from '@/lib/auth';
-import { ilike, or } from 'drizzle-orm';
+import { requireServerAuth } from '@/lib/auth';
+import { ilike, or, desc, sql } from 'drizzle-orm';
 
 export async function GET(request: Request) {
   try {
-    const user = await getCurrentUser();
-    if (!user) {
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
       return NextResponse.json(
         { success: false, error: 'Acceso no autorizado. Debe iniciar sesión.' },
         { status: 401 }
@@ -16,32 +16,41 @@ export async function GET(request: Request) {
 
     const { searchParams } = new URL(request.url);
     const query = searchParams.get('q')?.trim() || '';
-    const limit = Math.min(Math.max(parseInt(searchParams.get('limit') || '100', 10), 1), 200);
-    
-    let products;
-    
-    if (query) {
-      // Búsqueda por SKU, código de barras o descripción con límite seguro
-      products = await db
-        .select()
-        .from(masterProducts)
-        .where(
-          or(
-            ilike(masterProducts.sku, `%${query}%`),
-            ilike(masterProducts.barcode, `%${query}%`),
-            ilike(masterProducts.description, `%${query}%`)
-          )
+    const rawLimit = parseInt(searchParams.get('limit') || '36', 10);
+    const limit = Math.min(Math.max(Number.isNaN(rawLimit) ? 36 : rawLimit, 1), 200);
+    const rawPage = parseInt(searchParams.get('page') || '1', 10);
+    const page = Math.max(Number.isNaN(rawPage) ? 1 : rawPage, 1);
+    const offset = (page - 1) * limit;
+
+    const searchCondition = query
+      ? or(
+          ilike(masterProducts.sku, `%${query}%`),
+          ilike(masterProducts.barcode, `%${query}%`),
+          ilike(masterProducts.description, `%${query}%`)
         )
-        .limit(limit);
-    } else {
-      // Listar productos con paginación/límite por defecto para evitar sobrecarga
-      products = await db.select().from(masterProducts).limit(limit);
-    }
-    
+      : undefined;
+
+    const [{ totalCount }] = await db
+      .select({ totalCount: sql<number>`count(*)::int` })
+      .from(masterProducts)
+      .where(searchCondition);
+
+    const products = await db
+      .select()
+      .from(masterProducts)
+      .where(searchCondition)
+      .orderBy(desc(masterProducts.updatedAt), masterProducts.sku)
+      .limit(limit)
+      .offset(offset);
+
     return NextResponse.json({
       success: true,
       products,
-      total: products.length
+      total: products.length,
+      totalCount: Number(totalCount || 0),
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(Number(totalCount || 0) / limit)),
     });
   } catch (error: any) {
     console.error('Error fetching master products:', error);
@@ -54,18 +63,12 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const user = await getCurrentUser();
-    if (!user) {
+    const auth = await requireServerAuth(['admin']);
+    if (!auth.ok) {
+      const status = auth.error.includes('Permiso denegado') ? 403 : 401;
       return NextResponse.json(
-        { success: false, error: 'Acceso no autorizado.' },
-        { status: 401 }
-      );
-    }
-
-    if (user.role !== 'admin') {
-      return NextResponse.json(
-        { success: false, error: 'Acceso denegado. Se requiere rol de Administrador para crear productos maestros.' },
-        { status: 403 }
+        { success: false, error: auth.error },
+        { status }
       );
     }
 
@@ -102,8 +105,8 @@ export async function POST(request: Request) {
       );
     }
 
-    const unitCostCalculated = boxCost > 0 && packQuantity > 0 ? (boxCost / packQuantity).toFixed(4) : undefined;
-    
+    const unitCostCalculated = boxCost > 0 && packQuantity > 0 ? (boxCost / packQuantity).toFixed(4) : '0';
+
     const [created] = await db.insert(masterProducts).values({
       sku,
       description,
@@ -122,10 +125,17 @@ export async function POST(request: Request) {
       product: {
         ...created,
         boxCost: Number(created.boxCost),
-        unitCostCalculated: created.unitCostCalculated ? Number(created.unitCostCalculated) : undefined,
+        unitCostCalculated: created.unitCostCalculated ? Number(created.unitCostCalculated) : 0,
       }
     });
   } catch (error: any) {
+    const pgCode = error?.code || error?.cause?.code;
+    if (pgCode === '23505') {
+      return NextResponse.json(
+        { success: false, error: 'Ya existe un producto maestro registrado con ese SKU.' },
+        { status: 409 }
+      );
+    }
     console.error('Error creating master product:', error);
     return NextResponse.json(
       { success: false, error: error.message || 'Error desconocido' },
