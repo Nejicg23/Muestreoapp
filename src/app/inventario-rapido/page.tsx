@@ -2,6 +2,7 @@ import { db } from '@/db';
 import { inventorySessions, inventoryItems, masterProducts } from '@/db/schema';
 import { desc, eq, sql } from 'drizzle-orm';
 import { requireAuth } from '@/lib/auth';
+import { ensureSchemaUpToDate } from '@/db/ensure-schema';
 import QuickInventoryClient from './QuickInventoryClient';
 
 export const dynamic = 'force-dynamic';
@@ -18,6 +19,7 @@ interface PageProps {
 export default async function InventarioRapidoPage({ searchParams }: PageProps) {
   const { sessionId, mode } = (await searchParams) || {};
   const currentUser = await requireAuth();
+  await ensureSchemaUpToDate();
 
   // Obtener sesiones existentes con recuento de ítems
   const sessions = await db

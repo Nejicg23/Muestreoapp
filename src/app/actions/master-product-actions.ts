@@ -3,6 +3,7 @@
 import { db } from '@/db';
 import { masterProducts } from '@/db/schema';
 import { getCurrentUser } from '@/lib/auth';
+import { ensureSchemaUpToDate } from '@/db/ensure-schema';
 import { eq, desc } from 'drizzle-orm';
 
 // 1. Listar productos de la base madre (solo activos por defecto, con límite seguro)
@@ -11,6 +12,7 @@ export async function listMasterProducts(activeOnly: boolean = true, limit: numb
   if (!user) {
     throw new Error('No autorizado');
   }
+  await ensureSchemaUpToDate();
 
   const safeLimit = Math.min(Math.max(1, limit), 2000);
   const query = activeOnly
@@ -58,6 +60,7 @@ export async function createMasterProduct(data: {
   if (!user || user.role !== 'admin') {
     throw new Error('Acceso no autorizado. Se requieren permisos de administrador.');
   }
+  await ensureSchemaUpToDate();
 
   const sku = data.sku.trim();
   const description = data.description.trim();
@@ -104,6 +107,7 @@ export async function compareImportedItemsWithMaster(
   if (!user) {
     throw new Error('No autorizado');
   }
+  await ensureSchemaUpToDate();
 
   if (!importedItems || importedItems.length === 0) {
     return [];

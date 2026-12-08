@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { db } from '@/db';
 import { masterProducts } from '@/db/schema';
 import { requireServerAuth } from '@/lib/auth';
+import { ensureSchemaUpToDate } from '@/db/ensure-schema';
 import { ilike, or, desc, sql } from 'drizzle-orm';
 
 export async function GET(request: Request) {
@@ -13,6 +14,7 @@ export async function GET(request: Request) {
         { status: 401 }
       );
     }
+    await ensureSchemaUpToDate();
 
     const { searchParams } = new URL(request.url);
     const query = searchParams.get('q')?.trim() || '';
@@ -71,6 +73,7 @@ export async function POST(request: Request) {
         { status }
       );
     }
+    await ensureSchemaUpToDate();
 
     const body = await request.json();
 

@@ -43,7 +43,32 @@ async function runSchemaMigrations(): Promise<void> {
     ON inventory_novelties (client_uuid);
   `);
 
-  // 2. Tabla de discrepancias de inventario (Fase 4)
+  // 2. Tabla de Productos Maestros (Base Madre)
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS master_products (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      sku VARCHAR(100) NOT NULL UNIQUE,
+      barcode VARCHAR(100),
+      description TEXT NOT NULL,
+      box_cost NUMERIC(12, 2) NOT NULL DEFAULT 0,
+      pack_quantity INTEGER NOT NULL DEFAULT 1,
+      unit_cost_calculated NUMERIC(12, 4) NOT NULL DEFAULT 0,
+      location VARCHAR(100),
+      is_active BOOLEAN NOT NULL DEFAULT true,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  await db.execute(sql`
+    CREATE INDEX IF NOT EXISTS master_sku_idx
+    ON master_products (sku);
+  `);
+  await db.execute(sql`
+    CREATE INDEX IF NOT EXISTS master_barcode_idx
+    ON master_products (barcode);
+  `);
+
+  // 3. Tabla de discrepancias de inventario (Fase 4)
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS inventory_discrepancies (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
