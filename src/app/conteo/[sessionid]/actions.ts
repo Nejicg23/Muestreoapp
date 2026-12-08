@@ -12,8 +12,10 @@ import { calculateBreakdown, computeEffectiveItemCount } from '@/lib/inventory-c
 import { logLegalModification } from '@/lib/audit';
 import { requireServerAuth } from '@/lib/auth';
 import { persistEvidenceImage } from '@/lib/media-storage';
+import { ensureSchemaUpToDate } from '@/db/ensure-schema';
 
 async function assertSessionOpen(sessionId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  await ensureSchemaUpToDate();
   const [session] = await db
     .select({ id: inventorySessions.id, status: inventorySessions.status })
     .from(inventorySessions)

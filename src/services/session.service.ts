@@ -10,6 +10,7 @@ import {
 import { eq, desc } from 'drizzle-orm';
 import { getCurrentUser } from '@/lib/auth';
 import { logLegalModification } from '@/lib/audit';
+import { ensureSchemaUpToDate } from '@/db/ensure-schema';
 
 export interface DuplicateSessionResult {
   success: boolean;
@@ -45,6 +46,7 @@ export async function duplicateSession(
         error: 'Usuario no autenticado. Debes iniciar sesión para duplicar una sesión.',
       };
     }
+    await ensureSchemaUpToDate();
 
     // 1. Obtener sesión original
     const [sourceSession] = await db

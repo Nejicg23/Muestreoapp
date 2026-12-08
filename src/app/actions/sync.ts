@@ -13,6 +13,7 @@ import crypto from 'crypto';
 import { requireServerAuth } from '@/lib/auth';
 import { loadSessionDetailsInternal } from '@/lib/session-data';
 import { logLegalModification } from '@/lib/audit';
+import { ensureSchemaUpToDate } from '@/db/ensure-schema';
 
 // ==========================================
 // 1. SESIONES DE INVENTARIO
@@ -279,6 +280,7 @@ export async function syncOfflineBatch(payload: {
     if (!auth.ok) {
       return { success: false, error: 'No autorizado. Debe iniciar sesión para sincronizar datos.' };
     }
+    await ensureSchemaUpToDate();
     const user = auth.user;
 
     const [session] = await db

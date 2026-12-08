@@ -24,6 +24,7 @@ import {
 import { sql, desc, eq } from 'drizzle-orm';
 import { redirect } from 'next/navigation';
 import { getLegalModifications, logLegalModification } from '@/lib/audit';
+import { ensureSchemaUpToDate } from '@/db/ensure-schema';
 
 export type LoginResponse =
   | { success: true; user: UserSession; error?: never }
@@ -130,6 +131,7 @@ export async function getAdminDashboardData() {
   }
 
   await ensureUsersTableInitialized();
+  await ensureSchemaUpToDate();
 
   try {
     // 1. Usuarios

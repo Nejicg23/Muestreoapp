@@ -7,6 +7,7 @@ import {
 } from '@/db/schema';
 import { eq, desc } from 'drizzle-orm';
 import { consolidateSessionData } from '@/lib/inventory-consolidator';
+import { ensureSchemaUpToDate } from '@/db/ensure-schema';
 
 /**
  * Carga interna (solo servidor, NO exportada como Server Action) del detalle
@@ -15,6 +16,8 @@ import { consolidateSessionData } from '@/lib/inventory-consolidator';
  * usuario o token criptográfico público verificado).
  */
 export async function loadSessionDetailsInternal(sessionId: string) {
+  await ensureSchemaUpToDate();
+
   const [session] = await db
     .select()
     .from(inventorySessions)

@@ -11,6 +11,7 @@ import { eq, desc, sql } from 'drizzle-orm';
 import { logLegalModification } from '@/lib/audit';
 import { requireServerAuth, generatePublicReportToken } from '@/lib/auth';
 import { persistEvidenceImage } from '@/lib/media-storage';
+import { ensureSchemaUpToDate } from '@/db/ensure-schema';
 import crypto from 'crypto';
 
 export interface QuickCountItemInput {
@@ -108,6 +109,7 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
     if (!auth.ok) {
       return { success: false, error: auth.error };
     }
+    await ensureSchemaUpToDate();
     const user = auth.user;
     const effectiveUser = user.fullName || user.username;
     const effectiveRole = user.role;

@@ -11,6 +11,7 @@ import { revalidatePath } from 'next/cache';
 import { requireServerAuth } from '@/lib/auth';
 import { loadSessionDetailsInternal } from '@/lib/session-data';
 import { logLegalModification } from '@/lib/audit';
+import { ensureSchemaUpToDate } from '@/db/ensure-schema';
 
 export interface DiscrepancyRow {
   id: string;
@@ -52,6 +53,7 @@ export async function listDiscrepanciesAction(
     if (!auth.ok) {
       return { success: false, error: auth.error, discrepancies: [], sessions: [] };
     }
+    await ensureSchemaUpToDate();
 
     const baseQuery = db
       .select({
@@ -155,6 +157,7 @@ export async function syncSessionDiscrepanciesAction(sessionId: string): Promise
     if (!auth.ok) {
       return { success: false, error: auth.error };
     }
+    await ensureSchemaUpToDate();
 
     const details = await loadSessionDetailsInternal(sessionId);
     if (!details.success) {
