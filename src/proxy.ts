@@ -91,9 +91,12 @@ async function verifyPublicShareInMiddleware(
 export async function proxy(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
 
-  // Archivos estáticos
+  // Archivos estáticos y recursos PWA públicos
   if (
     pathname.startsWith('/_next') ||
+    pathname.startsWith('/icons/') ||
+    pathname === '/manifest.webmanifest' ||
+    pathname === '/sw.js' ||
     pathname.startsWith('/favicon.ico') ||
     pathname.includes('.')
   ) {
@@ -146,6 +149,11 @@ export async function proxy(request: NextRequest) {
 
   // Rutas de Admin y Onboarding solo para admins
   if ((pathname.startsWith('/admin') || pathname.startsWith('/onboarding')) && session.role !== 'admin') {
+    return NextResponse.redirect(new URL('/', request.url));
+  }
+
+  // Bandeja de Discrepancias solo para Administradores y Auditores
+  if (pathname.startsWith('/discrepancias') && session.role !== 'admin' && session.role !== 'auditor') {
     return NextResponse.redirect(new URL('/', request.url));
   }
 

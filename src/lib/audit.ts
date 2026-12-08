@@ -63,8 +63,16 @@ export interface LegalModificationPayload {
     | 'system_wipe'
     | 'onboarding_database_initialization'
     | 'security_password_changed'
-    | 'security_account_unlocked';
-  entityType: 'inventory_counts' | 'inventory_items' | 'inventory_novelties' | 'inventory_sessions' | 'system';
+    | 'security_account_unlocked'
+    | 'discrepancy_approved'
+    | 'discrepancy_rejected';
+  entityType:
+    | 'inventory_counts'
+    | 'inventory_items'
+    | 'inventory_novelties'
+    | 'inventory_sessions'
+    | 'inventory_discrepancies'
+    | 'system';
   entityId: string;
   itemSku?: string;
   itemDescription?: string;

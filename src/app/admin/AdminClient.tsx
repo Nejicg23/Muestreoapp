@@ -347,6 +347,13 @@ export default function AdminClient({ initialData }: { initialData: AdminData })
             <span className="truncate">Base Madre</span>
           </Link>
           <Link
+            href="/discrepancias"
+            className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 border border-slate-700 flex items-center justify-center gap-2 transition-all"
+          >
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="truncate">Discrepancias</span>
+          </Link>
+          <Link
             href="/importar"
             className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 border border-slate-700 flex items-center justify-center gap-2 transition-all"
           >

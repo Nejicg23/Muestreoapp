@@ -10,6 +10,7 @@ import {
 import { eq, desc, sql } from 'drizzle-orm';
 import { logLegalModification } from '@/lib/audit';
 import { requireServerAuth, generatePublicReportToken } from '@/lib/auth';
+import { persistEvidenceImage } from '@/lib/media-storage';
 import crypto from 'crypto';
 
 export interface QuickCountItemInput {
@@ -148,9 +149,17 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
       isMatched: boolean;
     }> = [];
 
+    // Persistir fotografías en Supabase Storage (con fallback Base64) antes de abrir la transacción SQL
+    const persistedImages = await Promise.all(
+      payload.items.map((itemInput) =>
+        persistEvidenceImage(itemInput.imageUrl, 'counts', itemInput.sku || itemInput.originalItemId)
+      )
+    );
+
     // Precalcular métricas y preparar filas para inserción atómica por lotes
-    const prepared = payload.items.map((itemInput) => {
+    const prepared = payload.items.map((itemInput, idx) => {
       const factor = Math.max(1, itemInput.packQuantity || 1);
+      const resolvedImageUrl = persistedImages[idx];
       const theoreticalFractions = (itemInput.externalPacks * factor) + itemInput.externalLoose;
       const physicalFractions = (itemInput.countedPacks * factor) + itemInput.countedLoose;
       const diff = physicalFractions - theoreticalFractions;
@@ -191,6 +200,7 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
         diff,
         rawCostVal,
         unitCostVal,
+        resolvedImageUrl,
         expDate: itemInput.expirationDate ? new Date(itemInput.expirationDate) : null,
       };
     });
@@ -223,7 +233,7 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
         location: p.itemInput.location || null,
         batchNumber: p.itemInput.batchNumber || null,
         expirationDate: p.expDate,
-        imageUrl: p.itemInput.imageUrl || null,
+        imageUrl: p.resolvedImageUrl,
         requiresRecount: p.diff !== 0,
       }));
 
@@ -248,7 +258,7 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
         locationScanned: p.itemInput.location || null,
         batchNumber: p.itemInput.batchNumber || null,
         expirationDate: p.expDate,
-        imageUrl: p.itemInput.imageUrl || null,
+        imageUrl: p.resolvedImageUrl,
         countedBy: effectiveUser,
         inputMethod: 'manual',
         isRecount: false,
@@ -269,7 +279,7 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
             quantity: (totalFractions > 0 ? totalFractions : 1).toString(),
             batchNumber: p.itemInput.batchNumber || null,
             expirationDate: p.expDate,
-            imageUrl: p.itemInput.imageUrl || null,
+            imageUrl: p.resolvedImageUrl,
             notes: p.itemInput.noveltyNotes || 'Reporte de novedad física',
             reportedBy: effectiveUser,
           };
@@ -285,7 +295,7 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
         for (const p of prepared) {
           if (
             p.itemInput.originalItemId &&
-            (Number(p.unitCostVal) > 0 || p.itemInput.batchNumber || p.itemInput.expirationDate || p.itemInput.imageUrl)
+            (Number(p.unitCostVal) > 0 || p.itemInput.batchNumber || p.itemInput.expirationDate || p.resolvedImageUrl)
           ) {
             await tx
               .update(inventoryItems)
@@ -294,7 +304,7 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
                 unitCostCalculated: Number(p.unitCostVal) > 0 ? p.unitCostVal : undefined,
                 batchNumber: p.itemInput.batchNumber || undefined,
                 expirationDate: p.expDate || undefined,
-                imageUrl: p.itemInput.imageUrl || undefined,
+                imageUrl: p.resolvedImageUrl || undefined,
               })
               .where(eq(inventoryItems.id, p.itemInput.originalItemId));
           }

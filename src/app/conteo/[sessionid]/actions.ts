@@ -11,6 +11,7 @@ import { eq, and, desc } from 'drizzle-orm';
 import { calculateBreakdown, computeEffectiveItemCount } from '@/lib/inventory-consolidator';
 import { logLegalModification } from '@/lib/audit';
 import { requireServerAuth } from '@/lib/auth';
+import { persistEvidenceImage } from '@/lib/media-storage';
 
 async function assertSessionOpen(sessionId: string): Promise<{ ok: true } | { ok: false; error: string }> {
   const [session] = await db
@@ -386,6 +387,12 @@ export async function recordOperatorNovelty(payload: {
       .from(inventoryItems)
       .where(eq(inventoryItems.id, payload.itemId));
 
+    const storedImageUrl = await persistEvidenceImage(
+      payload.imageUrl,
+      'novelties',
+      item?.sku || payload.itemId
+    );
+
     const [inserted] = await db
       .insert(inventoryNovelties)
       .values({
@@ -395,17 +402,17 @@ export async function recordOperatorNovelty(payload: {
         quantity: payload.quantity.toString(),
         batchNumber: payload.batchNumber || null,
         expirationDate: payload.expirationDate ? new Date(payload.expirationDate) : null,
-        imageUrl: payload.imageUrl || null,
+        imageUrl: storedImageUrl,
         notes: payload.notes || null,
         reportedBy: effectiveUser,
       })
       .returning();
 
     // Si viene imagen, también la guardamos en el ítem si no tenía
-    if (payload.imageUrl) {
+    if (storedImageUrl) {
       await db
         .update(inventoryItems)
-        .set({ imageUrl: payload.imageUrl })
+        .set({ imageUrl: storedImageUrl })
         .where(eq(inventoryItems.id, payload.itemId));
     }
 
@@ -534,9 +541,14 @@ export async function updateItemImage(itemId: string, imageUrl: string) {
       return { success: false, error: sessionCheck.error };
     }
 
+    const storedImageUrl = await persistEvidenceImage(imageUrl, 'items', itemId);
+    if (!storedImageUrl) {
+      return { success: false, error: 'Formato de imagen inválido o superior a 5 MB.' };
+    }
+
     const [updated] = await db
       .update(inventoryItems)
-      .set({ imageUrl })
+      .set({ imageUrl: storedImageUrl })
       .where(eq(inventoryItems.id, itemId))
       .returning();
 
@@ -569,9 +581,14 @@ export async function updateNoveltyImage(noveltyId: string, imageUrl: string) {
       return { success: false, error: sessionCheck.error };
     }
 
+    const storedImageUrl = await persistEvidenceImage(imageUrl, 'novelties', noveltyId);
+    if (!storedImageUrl) {
+      return { success: false, error: 'Formato de imagen inválido o superior a 5 MB.' };
+    }
+
     const [updated] = await db
       .update(inventoryNovelties)
-      .set({ imageUrl })
+      .set({ imageUrl: storedImageUrl })
       .where(eq(inventoryNovelties.id, noveltyId))
       .returning();
 

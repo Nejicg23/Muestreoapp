@@ -3,6 +3,7 @@ import type { Metadata, Viewport } from 'next';
 import { Geist, Geist_Mono } from 'next/font/google';
 import './globals.css';
 import BottomNav from '@/app/components/BottomNav';
+import PwaRegistrar from '@/app/components/PwaRegistrar';
 import { getCurrentUser } from '@/lib/auth';
 
 const geistSans = Geist({
@@ -21,6 +22,16 @@ export const metadata: Metadata = {
   title: 'StockSync Pro | Control de Inventario y Conteo Físico',
   description:
     'Aplicación empresarial de conteo físico, conciliación de inventario y auditoría con soporte offline.',
+  applicationName: 'StockSync Pro',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'StockSync Pro',
+  },
+  icons: {
+    icon: '/icons/icon.svg',
+    apple: '/icons/icon.svg',
+  },
 };
 
 export const viewport: Viewport = {
@@ -44,6 +55,7 @@ export default async function RootLayout({
           {children}
         </main>
         <BottomNav initialRole={currentUser?.role ?? null} />
+        <PwaRegistrar />
       </body>
     </html>
   );
