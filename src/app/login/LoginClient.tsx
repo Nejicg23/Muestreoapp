@@ -108,7 +108,7 @@ export default function LoginClient() {
                     autoComplete="username"
                     required
                     autoFocus
-                    className="md-input pl-10"
+                    className="md-input !pl-10"
                   />
                 </div>
               </div>
@@ -125,7 +125,7 @@ export default function LoginClient() {
                     placeholder="••••••••••"
                     autoComplete="current-password"
                     required
-                    className="md-input pl-10 pr-12 font-mono"
+                    className="md-input !pl-10 !pr-12 font-mono"
                   />
                   <button
                     type="button"
