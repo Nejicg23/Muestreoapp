@@ -38,6 +38,7 @@ import {
   Calendar,
   ExternalLink,
   Share2,
+  MapPin,
 } from 'lucide-react';
 import { compressAndConvertToBase64 } from '@/lib/image-helper';
 import {
@@ -46,7 +47,12 @@ import {
   getItemsBySession,
 } from '@/app/actions/quick-inventory';
 import { syncOfflineBatch } from '@/app/actions/sync';
-import { formatStockBreakdown } from '@/lib/inventory-consolidator';
+import {
+  formatStockBreakdown,
+  consolidateQuickCountItems,
+  NOVELTY_TYPE_OPTIONS,
+  getNoveltyTypeLabel,
+} from '@/lib/inventory-consolidator';
 import {
   parseExcelBuffer,
   parseCSVText,
@@ -378,18 +384,109 @@ export default function QuickInventoryClient({
     }
   };
 
-  // FILTRO DE BÚSQUEDA EN TIEMPO REAL
+  // Mapa de cuántas veces ya fue agregado cada ítem (para permitir conteos en múltiples locaciones o múltiples novedades)
+  const queueCountByItemId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of selectedQueue) {
+      map.set(s.originalItemId, (map.get(s.originalItemId) || 0) + 1);
+    }
+    if (activeDraftItem) {
+      map.set(activeDraftItem.originalItemId, (map.get(activeDraftItem.originalItemId) || 0) + 1);
+    }
+    return map;
+  }, [selectedQueue, activeDraftItem]);
+
+  // Vista consolidada en vivo (para detectar duplicados y desglosar por ubicación o tipo de novedad)
+  const consolidatedPreview = useMemo(
+    () => consolidateQuickCountItems(selectedQueue),
+    [selectedQueue]
+  );
+  const duplicateEntriesCount = Math.max(0, selectedQueue.length - consolidatedPreview.length);
+
+  // Consolidar manualmente la cola actual (agrupando duplicados y conservando desglose por ubicación/novedad)
+  const handleConsolidateDuplicates = () => {
+    if (duplicateEntriesCount <= 0) return;
+    setSelectedQueue((prev) => consolidateQuickCountItems(prev));
+    setVerifiedChecks({});
+  };
+
+  // Agregar un conteo parcial adicional en otra ubicación para un ítem en Modo Estándar (Paso 3)
+  const [extraLocModal, setExtraLocModal] = useState<{
+    index: number;
+    location: string;
+    packs: number;
+    loose: number;
+  } | null>(null);
+
+  const handleConfirmExtraLocationCount = () => {
+    if (!extraLocModal) return;
+    const target = selectedQueue[extraLocModal.index];
+    if (!target) {
+      setExtraLocModal(null);
+      return;
+    }
+    const factor = Math.max(1, target.packQuantity || 1);
+    const addPacks = Math.max(0, extraLocModal.packs || 0);
+    const addLoose = factor <= 1 ? 0 : Math.max(0, extraLocModal.loose || 0);
+    const addTotal = addPacks * factor + addLoose;
+    if (addTotal <= 0) {
+      alert('Ingresa al menos 1 caja o fracción para sumar desde la nueva ubicación.');
+      return;
+    }
+
+    const baseEntries =
+      target.locationEntries && target.locationEntries.length > 0
+        ? target.locationEntries
+        : [
+            {
+              location: (target.location || '').trim() || 'Ubicación 1',
+              countedPacks: target.countedPacks || 0,
+              countedLoose: factor <= 1 ? 0 : (target.countedLoose || 0),
+              totalFractions: (target.countedPacks || 0) * factor + (factor <= 1 ? 0 : (target.countedLoose || 0)),
+              batchNumber: target.batchNumber || null,
+              expirationDate: target.expirationDate || null,
+              imageUrl: target.imageUrl || null,
+            },
+          ];
+
+    const newEntry = {
+      location: extraLocModal.location.trim() || `Ubicación ${baseEntries.length + 1}`,
+      countedPacks: addPacks,
+      countedLoose: addLoose,
+      totalFractions: addTotal,
+      batchNumber: target.batchNumber || null,
+      expirationDate: target.expirationDate || null,
+      imageUrl: null,
+    };
+
+    const nextEntries = [...baseEntries, newEntry];
+    const grandTotal = nextEntries.reduce((sum, e) => sum + e.totalFractions, 0);
+    const normalized = formatStockBreakdown(grandTotal, factor);
+    const uniqueLocs = Array.from(new Set(nextEntries.map((e) => e.location).filter(Boolean)));
+
+    setSelectedQueue((prev) =>
+      prev.map((item, i) =>
+        i === extraLocModal.index
+          ? {
+              ...item,
+              countedPacks: normalized.packs,
+              countedLoose: normalized.loose,
+              location: uniqueLocs.join(' / '),
+              locationEntries: nextEntries,
+            }
+          : item
+      )
+    );
+    setExtraLocModal(null);
+  };
+
+  // FILTRO DE BÚSQUEDA EN TIEMPO REAL (permite volver a seleccionar ítems ya contados para consolidar duplicados)
   const searchResults = useMemo(() => {
     if (!searchQuery.trim() || dbItems.length === 0) return [];
     const q = searchQuery.toLowerCase().trim();
-    const alreadySelectedIds = new Set(selectedQueue.map((s) => s.originalItemId));
-    if (activeDraftItem) {
-      alreadySelectedIds.add(activeDraftItem.originalItemId);
-    }
 
     return dbItems
       .filter((item) => {
-        if (alreadySelectedIds.has(item.id)) return false;
         const itemInternal = (
           item.internalCode ||
           item.rawMetadata?.codId ||
@@ -410,7 +507,7 @@ export default function QuickInventoryClient({
         );
       })
       .slice(0, 10);
-  }, [dbItems, searchQuery, selectedQueue, activeDraftItem]);
+  }, [dbItems, searchQuery]);
 
   // PREPARAR ÍTEM DESDE EL CATÁLOGO
   const buildQuickCountItem = (item: RawItem): QuickCountItemInput => {
@@ -455,7 +552,7 @@ export default function QuickInventoryClient({
     if (countMode === "novedades") {
       const draft = { ...newItem };
       draft.hasNovelty = true;
-      draft.noveltyType = 'novedad_fisica';
+      draft.noveltyType = 'mal_estado_averia';
       draft.batchNumber = item.batchNumber || '';
       draft.expirationDate = item.expirationDate
         ? (typeof item.expirationDate === 'string'
@@ -497,17 +594,22 @@ export default function QuickInventoryClient({
   };
 
   // TERMINAR DE REGISTRAR CONTEOS FÍSICOS Y PASAR AL SISTEMA EXTERNO (MODO CONTEO INVERSO)
+  // Consolida automáticamente ítems duplicados (mismo producto contado en distintas locaciones)
   const handleFinishReverseCounting = () => {
-    let finalCount = selectedQueue.length;
+    const combinedQueue = activeDraftItem
+      ? [...selectedQueue, activeDraftItem]
+      : [...selectedQueue];
+
     if (activeDraftItem) {
-      setSelectedQueue((prev) => [...prev, activeDraftItem]);
       setActiveDraftItem(null);
-      finalCount += 1;
     }
-    if (finalCount === 0) {
+    if (combinedQueue.length === 0) {
       alert('Primero busca al menos un producto y registra su conteo físico.');
       return;
     }
+    const consolidated = consolidateQuickCountItems(combinedQueue);
+    setSelectedQueue(consolidated);
+    setVerifiedChecks({});
     setCountStage(3);
   };
 
@@ -1101,6 +1203,7 @@ export default function QuickInventoryClient({
                 {searchResults.map((item) => {
                   const codId = item.internalCode || item.rawMetadata?.codId || item.sku;
                   const cost = Number(item.boxCost || (item as any).cost || item.rawCost || 0);
+                  const existingTimes = queueCountByItemId.get(item.id) || 0;
                   return (
                     <div
                       key={item.id}
@@ -1109,9 +1212,16 @@ export default function QuickInventoryClient({
                     >
                       {/* Información Compacta en 2 Líneas */}
                       <div className="min-w-0 flex-1">
-                        <span className="font-bold text-white block text-xs sm:text-sm truncate leading-tight">
-                          {item.description}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-white block text-xs sm:text-sm truncate leading-tight">
+                            {item.description}
+                          </span>
+                          {existingTimes > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-mono text-[9px] font-bold shrink-0">
+                              {existingTimes}x en lista
+                            </span>
+                          )}
+                        </div>
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-400 font-mono mt-0.5">
                           <span className="text-cyan-300 font-bold">Cód: {codId}</span>
                           {item.barcode && item.barcode !== codId && (
@@ -1136,7 +1246,11 @@ export default function QuickInventoryClient({
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span className="hidden sm:inline">
-                          {countMode === 'novedades'
+                          {existingTimes > 0
+                            ? countMode === 'novedades'
+                              ? '+ Otra Novedad'
+                              : '+ Otra Ubic.'
+                            : countMode === 'novedades'
                             ? 'Novedad'
                             : countMode === 'reverse'
                             ? 'Contar'
@@ -1175,6 +1289,77 @@ export default function QuickInventoryClient({
                     >
                       <X className="w-4 h-4" />
                     </button>
+                  </div>
+
+                  {/* Aviso de consolidación si el ítem ya tiene novedades previas */}
+                  {(() => {
+                    const prevConsolidated = consolidatedPreview.find(
+                      (c) => c.originalItemId === activeDraftItem.originalItemId
+                    );
+                    if (!prevConsolidated || prevConsolidated.noveltyBreakdown.length === 0) return null;
+                    return (
+                      <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs space-y-1.5">
+                        <div className="flex items-center gap-1.5 text-amber-300 font-semibold">
+                          <Layers className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          <span>
+                            Este ítem ya tiene {prevConsolidated.noveltyEntries.length} novedad(es) — se consolidará detallando cada tipo:
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {prevConsolidated.noveltyBreakdown.map((b) => (
+                            <span
+                              key={b.noveltyType}
+                              className="px-2 py-0.5 rounded bg-slate-900/80 border border-amber-500/25 text-amber-200 font-mono text-[10px]"
+                            >
+                              {b.label}: <strong>{b.formatted}</strong>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* 0. Tipo de Novedad y Ubicación */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="text-xs font-bold text-amber-300 flex items-center gap-1 mb-1.5">
+                        <span>Tipo de Novedad</span>
+                        <span className="text-rose-400 text-sm">*</span>
+                      </label>
+                      <select
+                        value={activeDraftItem.noveltyType || 'mal_estado_averia'}
+                        onChange={(e) =>
+                          setActiveDraftItem({
+                            ...activeDraftItem,
+                            noveltyType: e.target.value,
+                          })
+                        }
+                        className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
+                      >
+                        {NOVELTY_TYPE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-slate-300 block mb-1.5">
+                        Ubicación / Pasillo (Opcional)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ej: Pasillo A, Bodega 2"
+                        value={activeDraftItem.location || ''}
+                        onChange={(e) =>
+                          setActiveDraftItem({
+                            ...activeDraftItem,
+                            location: e.target.value,
+                          })
+                        }
+                        className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs outline-none focus:border-amber-500"
+                      />
+                    </div>
                   </div>
 
                   {/* 1. Cantidades (Obligatorio) */}
@@ -1508,9 +1693,9 @@ export default function QuickInventoryClient({
                         const itemToSave = {
                           ...activeDraftItem,
                           hasNovelty: true,
-                          noveltyType: 'novedad_fisica',
+                          noveltyType: activeDraftItem.noveltyType || 'mal_estado_averia',
                           batchNumber: activeDraftItem.batchNumber.trim(),
-                          noveltyNotes: activeDraftItem.noveltyNotes?.trim() || 'Novedad de inventario',
+                          noveltyNotes: activeDraftItem.noveltyNotes?.trim() || getNoveltyTypeLabel(activeDraftItem.noveltyType || 'mal_estado_averia'),
                         };
 
                         setSelectedQueue((prev) => [...prev, itemToSave]);
@@ -1556,6 +1741,61 @@ export default function QuickInventoryClient({
                     >
                       <X className="w-4 h-4" />
                     </button>
+                  </div>
+
+                  {/* Aviso de consolidación si el ítem ya fue contado previamente */}
+                  {(() => {
+                    const prevConsolidated = consolidatedPreview.find(
+                      (c) => c.originalItemId === activeDraftItem.originalItemId
+                    );
+                    if (!prevConsolidated) return null;
+                    const prevTotal = prevConsolidated.countedPacks * factor + prevConsolidated.countedLoose;
+                    return (
+                      <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-amber-300 font-semibold">
+                            <Layers className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            <span>
+                              Ya contado {prevConsolidated.mergedCount} {prevConsolidated.mergedCount === 1 ? 'vez' : 'veces'} — se consolidará automáticamente
+                            </span>
+                          </span>
+                          <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-500/30 shrink-0">
+                            Previo: {formatStockBreakdown(prevTotal, factor).formatted}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {prevConsolidated.locationEntries.map((loc, lIdx) => (
+                            <span
+                              key={lIdx}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900/80 border border-amber-500/20 text-[10px] text-amber-200 font-mono"
+                            >
+                              <MapPin className="w-2.5 h-2.5 text-amber-400" />
+                              {loc.location}: <strong>{formatStockBreakdown(loc.totalFractions, factor).formatted}</strong>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Ubicación donde se encontró este conteo (para distinguir locaciones duplicadas) */}
+                  <div className="text-xs">
+                    <label className="text-[11px] text-slate-300 font-semibold mb-1 flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Ubicación / Locación (opcional, útil si está en varios sitios)</span>
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ej: Pasillo A, Estante 2, Bodega..."
+                      value={activeDraftItem.location || ''}
+                      onChange={(e) =>
+                        setActiveDraftItem({
+                          ...activeDraftItem,
+                          location: e.target.value,
+                        })
+                      }
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs outline-none focus:border-emerald-500"
+                    />
                   </div>
 
                   {/* Controles de Cajas y Fracciones Físicas (MATERIAL YOU TACTILE STEPPERS & INCREMENTS) */}
@@ -1902,6 +2142,82 @@ export default function QuickInventoryClient({
                 </button>
               </div>
 
+              {/* Banner de Consolidación de Duplicados */}
+              {duplicateEntriesCount > 0 && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-start gap-2 text-xs text-amber-200">
+                    <Layers className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-bold block">
+                        Se detectaron {duplicateEntriesCount}{' '}
+                        {duplicateEntriesCount === 1 ? 'registro duplicado' : 'registros duplicados'} ({consolidatedPreview.length} productos únicos)
+                      </span>
+                      <span className="text-[11px] text-amber-300/80 block">
+                        {countMode === 'novedades'
+                          ? 'Al sellar se consolidarán por producto detallando las cantidades de cada tipo de novedad.'
+                          : 'Al consolidar se sumarán los conteos de las distintas locaciones sin duplicar el producto.'}
+                      </span>
+                    </div>
+                  </div>
+                  {countMode !== 'novedades' && (
+                    <button
+                      type="button"
+                      onClick={handleConsolidateDuplicates}
+                      className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      <span>Consolidar Duplicados Ahora</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Vista Consolidada de Novedades por Producto (cuando hay duplicados en modo Novedades) */}
+              {countMode === 'novedades' && duplicateEntriesCount > 0 && (
+                <div className="p-3 rounded-2xl bg-slate-950/90 border border-amber-500/30 space-y-2.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-amber-300 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Vista Consolidada por Producto ({consolidatedPreview.length})</span>
+                    </span>
+                    <span className="text-slate-400 font-mono text-[10px]">
+                      Desglose automático por tipo de novedad
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {consolidatedPreview.map((cons) => {
+                      const cFactor = Math.max(1, cons.packQuantity || 1);
+                      const cTotal = cons.countedPacks * cFactor + cons.countedLoose;
+                      return (
+                        <div
+                          key={`cons-nov-${cons.originalItemId}-${cons.sku}`}
+                          className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1.5 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-white truncate">
+                              {cons.description}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[10px] font-bold shrink-0">
+                              Total: {formatStockBreakdown(cTotal, cFactor).formatted}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {cons.noveltyBreakdown.map((b) => (
+                              <span
+                                key={b.noveltyType}
+                                className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-200 border border-amber-500/30 font-mono text-[10px]"
+                              >
+                                {b.label}: <strong>{b.formatted}</strong> ({b.totalQuantity} fracc.)
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* MATERIAL YOU FLAT LIST FOR QUEUED ITEMS */}
               <div className="m3-list-group max-h-96 overflow-y-auto">
                 {selectedQueue.map((item, idx) => {
@@ -1929,6 +2245,17 @@ export default function QuickInventoryClient({
                             <span className="m3-inc-chip text-[10px]">
                               Factor: 1x{factor}
                             </span>
+                            {item.location && (
+                              <span className="m3-inc-chip text-[10px] text-cyan-300">
+                                <MapPin className="w-2.5 h-2.5 inline mr-0.5" />
+                                {item.location}
+                              </span>
+                            )}
+                            {item.locationEntries && item.locationEntries.length > 1 && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-mono text-[9px] font-bold">
+                                Consolidado ({item.locationEntries.length} ubic.)
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -1987,6 +2314,9 @@ export default function QuickInventoryClient({
                               className="w-10 h-10 object-cover rounded-xl border border-amber-500/50 cursor-pointer shadow hover:opacity-80 shrink-0"
                             />
                           )}
+                          <span className="px-2.5 py-1 rounded-full bg-purple-500/15 text-purple-200 border border-purple-500/30 font-semibold text-[10px]">
+                            {getNoveltyTypeLabel(item.noveltyType)}
+                          </span>
                           <span className="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono text-[10px] font-bold">
                             Lote: {item.batchNumber}
                           </span>
@@ -1994,7 +2324,7 @@ export default function QuickInventoryClient({
                             {item.expirationDate}
                           </span>
                           <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[10px] font-bold">
-                            {physicalTotal} u
+                            {formatStockBreakdown(physicalTotal, factor).formatted}
                           </span>
                         </div>
                       )}
@@ -2103,10 +2433,18 @@ export default function QuickInventoryClient({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setCountStage(2)}
+                    onClick={() => {
+                      if (duplicateEntriesCount > 0) {
+                        setSelectedQueue((prev) => consolidateQuickCountItems(prev));
+                      }
+                      setCountStage(2);
+                    }}
                     className="w-full py-3 px-4 rounded-lg bg-white hover:bg-[#E4E4E7] text-[#0C0C0E] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
-                    <span>Continuar al Paso 2: Asignar Stock del Sistema</span>
+                    <span>
+                      Continuar al Paso 2: Asignar Stock del Sistema
+                      {duplicateEntriesCount > 0 ? ` (${consolidatedPreview.length} únicos)` : ''}
+                    </span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 )}
@@ -2720,6 +3058,28 @@ export default function QuickInventoryClient({
                       </div>
                     </div>
 
+                    {/* Desglose por locación si el ítem fue consolidado de múltiples conteos */}
+                    {item.locationEntries && item.locationEntries.length > 1 && (
+                      <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-1.5">
+                        <div className="text-[10px] font-bold text-amber-300 flex items-center gap-1.5">
+                          <Layers className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Consolidado de {item.locationEntries.length} conteos en distintas locaciones:</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {item.locationEntries.map((loc, lIdx) => (
+                            <span
+                              key={lIdx}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 border border-amber-500/25 text-[10px] text-amber-200 font-mono"
+                            >
+                              <MapPin className="w-2.5 h-2.5 text-amber-400" />
+                              <span>{loc.location}:</span>
+                              <strong>{formatStockBreakdown(loc.totalFractions, factor).formatted}</strong>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {/* BOTÓN DE CHECK / VISTO (✓) DE CONCORDANCIA CON EL SISTEMA */}
                     <button
                       type="button"
@@ -3046,6 +3406,49 @@ export default function QuickInventoryClient({
                       <span className="text-[10px] bg-slate-900 px-2 py-0.5 rounded-lg text-cyan-300 border border-slate-800 font-mono shrink-0">
                         Sistema: {item.externalPacks}u {item.externalLoose}f ({theoreticalTotal})
                       </span>
+                    </div>
+
+                    {/* Consolidación multi-ubicación en Modo Estándar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/60 p-2 rounded-xl border border-slate-800/80">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        {item.locationEntries && item.locationEntries.length > 1 ? (
+                          <>
+                            <span className="font-bold text-amber-300 flex items-center gap-1">
+                              <Layers className="w-3 h-3 text-amber-400" />
+                              Consolidado ({item.locationEntries.length}):
+                            </span>
+                            {item.locationEntries.map((loc, lIdx) => (
+                              <span
+                                key={lIdx}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 border border-amber-500/25 text-amber-200 font-mono"
+                              >
+                                <MapPin className="w-2.5 h-2.5 text-amber-400" />
+                                {loc.location}: <strong>{formatStockBreakdown(loc.totalFractions, factor).formatted}</strong>
+                              </span>
+                            ))}
+                          </>
+                        ) : (
+                          <span className="text-slate-400 flex items-center gap-1">
+                            <MapPin className="w-3 h-3 text-slate-500" />
+                            <span>¿Encontrado en otra ubicación? Suma otro conteo aquí.</span>
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExtraLocModal({
+                            index,
+                            location: '',
+                            packs: 0,
+                            loose: 0,
+                          })
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-bold text-[10px] flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>+ Otra ubicación</span>
+                      </button>
                     </div>
 
                     {/* Inputs de Conteo Físico Real */}
@@ -3797,6 +4200,122 @@ export default function QuickInventoryClient({
           </div>
         </div>
       )}
+
+      {/* MODAL: AGREGAR CONTEO EN OTRA UBICACIÓN (CONSOLIDACIÓN EN MODO ESTÁNDAR) */}
+      {extraLocModal && selectedQueue[extraLocModal.index] && (() => {
+        const target = selectedQueue[extraLocModal.index];
+        const factor = Math.max(1, target.packQuantity || 1);
+        const addTotal = (extraLocModal.packs || 0) * factor + (factor <= 1 ? 0 : (extraLocModal.loose || 0));
+        const currentTotal = (target.countedPacks || 0) * factor + (factor <= 1 ? 0 : (target.countedLoose || 0));
+        return (
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-[#17171A] border border-amber-500/30 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+              <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-mono uppercase text-amber-400 font-bold flex items-center gap-1">
+                    <Layers className="w-3.5 h-3.5" />
+                    Consolidar Conteo de Otra Ubicación
+                  </span>
+                  <h3 className="text-sm font-bold text-white mt-0.5 truncate">
+                    {target.description}
+                  </h3>
+                  <span className="text-[11px] text-slate-400 font-mono">
+                    Acumulado actual: {formatStockBreakdown(currentTotal, factor).formatted} ({currentTotal} fracc.)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setExtraLocModal(null)}
+                  className="text-slate-400 hover:text-white p-1"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div>
+                  <label className="text-[11px] text-slate-300 font-semibold block mb-1">
+                    Nueva Ubicación / Locación
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ej: Bodega B, Estante 4, Mostrador..."
+                    value={extraLocModal.location}
+                    onChange={(e) =>
+                      setExtraLocModal({ ...extraLocModal, location: e.target.value })
+                    }
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs outline-none focus:border-amber-500"
+                    autoFocus
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] text-emerald-400 font-semibold block mb-1">
+                      Cajas (u)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={extraLocModal.packs}
+                      onChange={(e) =>
+                        setExtraLocModal({
+                          ...extraLocModal,
+                          packs: Math.max(0, parseInt(e.target.value) || 0),
+                        })
+                      }
+                      className="w-full px-3 py-2 bg-slate-900 border border-emerald-500/40 rounded-xl text-white font-mono font-bold text-center outline-none focus:border-emerald-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-emerald-400 font-semibold block mb-1">
+                      Fracciones (f)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      disabled={factor <= 1}
+                      value={factor <= 1 ? 0 : extraLocModal.loose}
+                      onChange={(e) =>
+                        setExtraLocModal({
+                          ...extraLocModal,
+                          loose: Math.max(0, parseInt(e.target.value) || 0),
+                        })
+                      }
+                      className="w-full px-3 py-2 bg-slate-900 border border-emerald-500/40 disabled:opacity-40 rounded-xl text-white font-mono font-bold text-center outline-none focus:border-emerald-400"
+                    />
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between font-mono text-[11px]">
+                  <span className="text-emerald-300">Nuevo total consolidado:</span>
+                  <strong className="text-emerald-200">
+                    {formatStockBreakdown(currentTotal + addTotal, factor).formatted} ({currentTotal + addTotal} fracc.)
+                  </strong>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setExtraLocModal(null)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmExtraLocationCount}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Sumar y Consolidar</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -23,6 +23,7 @@ import {
   FileText,
   Database,
   Check,
+  Scale,
 } from 'lucide-react';
 import { createInventorySession } from '@/app/actions/sync';
 import { importInventoryItems } from '@/app/actions/import';
@@ -273,6 +274,14 @@ export default function HomeClient({
               <Smartphone className="w-4 h-4 text-[#A1A1AA] shrink-0" />
               <span>Inventario Rápido</span>
             </Link>
+
+            <Link
+              href="/faltantes-sobrantes"
+              className="bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/30 font-medium px-4 py-2.5 rounded-lg flex items-center justify-center gap-2 transition-colors text-xs sm:text-sm"
+            >
+              <Scale className="w-4 h-4 text-cyan-400 shrink-0" />
+              <span>Faltantes / Sobrantes</span>
+            </Link>
           </div>
         </div>
       </div>
@@ -393,10 +402,16 @@ export default function HomeClient({
                   {/* Botones de acción sobrios */}
                   <div className="flex items-center gap-2 pt-2 md:pt-0 border-t md:border-t-0 border-white/[0.06] shrink-0">
                     <Link
-                      href={`/conteo/${session.id}`}
+                      href={
+                        session.title.startsWith('[Faltantes/Sobrantes]')
+                          ? `/faltantes-sobrantes?sessionId=${session.id}`
+                          : `/conteo/${session.id}`
+                      }
                       className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-xs font-medium text-white border border-white/[0.08] transition-colors text-center"
                     >
-                      Conteo Físico
+                      {session.title.startsWith('[Faltantes/Sobrantes]')
+                        ? 'Seguimiento'
+                        : 'Conteo Físico'}
                     </Link>
                     <Link
                       href={`/sesion/${session.id}/reporte`}

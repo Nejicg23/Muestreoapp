@@ -34,7 +34,12 @@ import {
 } from 'lucide-react';
 import { compressAndConvertToBase64 } from '@/lib/image-helper';
 import { useInventorySync } from '@/hooks/useInventorySync';
-import { calculateBreakdown, computeEffectiveItemCount, formatStockBreakdown } from '@/lib/inventory-consolidator';
+import {
+  calculateBreakdown,
+  computeEffectiveItemCount,
+  formatStockBreakdown,
+  getNoveltyTypeLabel,
+} from '@/lib/inventory-consolidator';
 import {
   recordDirectCount,
   recordDirectNovelty,
@@ -222,6 +227,7 @@ export default function CountingClient({
   const [noveltyImage, setNoveltyImage] = useState<string | null>(null);
   const [isNoveltySubmitting, setIsNoveltySubmitting] = useState(false);
   const [recentNovelties, setRecentNovelties] = useState<any[]>([]);
+  const [countsPanelView, setCountsPanelView] = useState<'consolidated' | 'history'>('consolidated');
 
   // Auditor Recount Modal state
   const [isAuditorRecountOpen, setIsAuditorRecountOpen] = useState(false);
@@ -436,15 +442,77 @@ export default function CountingClient({
     ? calculateBreakdown(quantity, unitMode, selectedItem.packQuantity)
     : { countedPacks: 0, countedLoose: 0, countedQuantity: 0 };
 
-  // Ubicaciones únicas donde ya se contó este ítem (conteo duplicado en distintas ubicaciones)
-  const existingLocations = selectedItem
-    ? recentCounts
-        .filter((c) => c.itemId === selectedItem.id && c.locationScanned)
-        .map((c) => c.locationScanned!)
-        .filter((loc, idx, arr) => arr.indexOf(loc) === idx)
-    : [];
+  // Conteos previos y ubicaciones únicas donde ya se contó este ítem (consolidación de duplicados)
+  const existingItemCounts = useMemo(
+    () => (selectedItem ? recentCounts.filter((c) => c.itemId === selectedItem.id) : []),
+    [selectedItem, recentCounts]
+  );
 
-  const isDuplicateCount = existingLocations.length > 0;
+  const existingItemConsolidated = useMemo(() => {
+    if (!selectedItem || existingItemCounts.length === 0) return null;
+    const effective = computeEffectiveItemCount(existingItemCounts, selectedItem.packQuantity);
+    const byLoc = new Map<string, { total: number; count: number }>();
+    for (const c of existingItemCounts) {
+      const loc = (c.locationScanned || '').trim() || 'Sin ubicación';
+      const prev = byLoc.get(loc) || { total: 0, count: 0 };
+      prev.total += Number(c.countedQuantity) || 0;
+      prev.count += 1;
+      byLoc.set(loc, prev);
+    }
+    return {
+      ...effective,
+      locations: Array.from(byLoc.entries()).map(([location, stats]) => ({
+        location,
+        total: stats.total,
+        count: stats.count,
+        formatted: formatStockBreakdown(stats.total, selectedItem.packQuantity).formatted,
+      })),
+    };
+  }, [selectedItem, existingItemCounts]);
+
+  const isDuplicateCount = existingItemCounts.length > 0;
+
+  // Vista consolidada por ítem para el panel derecho ("Conteos Registrados")
+  const consolidatedRecentCounts = useMemo(() => {
+    const grouped = new Map<string, CountData[]>();
+    const order: string[] = [];
+    for (const c of recentCounts) {
+      const list = grouped.get(c.itemId);
+      if (list) {
+        list.push(c);
+      } else {
+        grouped.set(c.itemId, [c]);
+        order.push(c.itemId);
+      }
+    }
+    return order.map((itemId) => {
+      const countsForItem = grouped.get(itemId)!;
+      const item = items.find((i) => i.id === itemId);
+      const packQty = item?.packQuantity || 1;
+      const effective = computeEffectiveItemCount(countsForItem, packQty);
+      const locMap = new Map<string, { total: number; count: number }>();
+      for (const c of countsForItem) {
+        const loc = (c.locationScanned || '').trim() || 'Sin ubicación';
+        const prev = locMap.get(loc) || { total: 0, count: 0 };
+        prev.total += Number(c.countedQuantity) || 0;
+        prev.count += 1;
+        locMap.set(loc, prev);
+      }
+      return {
+        itemId,
+        item,
+        effective,
+        countsCount: countsForItem.length,
+        latestCountedAt: countsForItem[0]?.countedAt,
+        locations: Array.from(locMap.entries()).map(([location, stats]) => ({
+          location,
+          total: stats.total,
+          count: stats.count,
+          formatted: formatStockBreakdown(stats.total, packQty).formatted,
+        })),
+      };
+    });
+  }, [recentCounts, items]);
 
   // Registrar conteo físico
   const handleRegisterCount = async () => {
@@ -1056,19 +1124,45 @@ export default function CountingClient({
                     {selectedItem.description}
                   </h2>
 
-                  {/* Advertencia: Conteo Duplicado en Otra Ubicación */}
-                  {isDuplicateCount && (
-                    <div className="mt-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center gap-2">
-                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                      <div className="text-xs text-amber-300 font-medium leading-tight">
-                        <span className="block font-semibold">Este producto ya fue contado en:</span>
-                        <span className="block font-mono text-[11px] mt-0.5">
-                          {existingLocations.join(' › ')}
-                        </span>
-                        <span className="block mt-0.5 text-[10px] opacity-80">
-                          Este conteo se consolidará con los previos en el reporte final.
+                  {/* Consolidación en Vivo: Conteo Duplicado en Otra Ubicación */}
+                  {isDuplicateCount && existingItemConsolidated && (
+                    <div className="mt-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs text-amber-300 font-semibold">
+                          <Layers className="w-4 h-4 text-amber-400 shrink-0" />
+                          <span>
+                            Conteo múltiple ({existingItemConsolidated.count}{' '}
+                            {existingItemConsolidated.count === 1 ? 'registro previo' : 'registros previos'}) — se consolidará automáticamente
+                          </span>
+                        </div>
+                        <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-500/30 shrink-0">
+                          Acumulado: {formatStockBreakdown(existingItemConsolidated.total, selectedItem.packQuantity).formatted}
                         </span>
                       </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {existingItemConsolidated.locations.map((loc) => (
+                          <span
+                            key={loc.location}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900/80 border border-amber-500/20 text-[11px] text-amber-200 font-mono"
+                          >
+                            <MapPin className="w-3 h-3 text-amber-400" />
+                            <span>{loc.location}:</span>
+                            <strong>{loc.formatted}</strong>
+                          </span>
+                        ))}
+                      </div>
+                      {!isRecount && breakdown.countedQuantity > 0 && (
+                        <div className="text-[11px] text-emerald-300 font-mono pt-1 border-t border-amber-500/20 flex items-center justify-between">
+                          <span>Nuevo total consolidado al guardar:</span>
+                          <strong className="text-emerald-200">
+                            {formatStockBreakdown(
+                              existingItemConsolidated.total + breakdown.countedQuantity,
+                              selectedItem.packQuantity
+                            ).formatted}{' '}
+                            ({existingItemConsolidated.total + breakdown.countedQuantity} fracc.)
+                          </strong>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1401,17 +1495,43 @@ export default function CountingClient({
           )}
         </div>
 
-        {/* Columna Derecha: Historial de Conteos Recientes de la Sesión */}
+        {/* Columna Derecha: Historial y Consolidado de Conteos de la Sesión */}
         <div className="lg:col-span-5 space-y-4">
           <div className="bg-slate-800/60 border border-slate-700 rounded-2xl p-4 sm:p-5 shadow-lg">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-700/80">
-              <div className="flex items-center gap-2">
-                <Clock className="w-4 h-4 text-cyan-400" />
-                <h3 className="font-bold text-sm text-white">Conteos Registrados</h3>
+            <div className="flex flex-col gap-2.5 pb-3 border-b border-slate-700/80">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-cyan-400" />
+                  <h3 className="font-bold text-sm text-white">Conteos Registrados</h3>
+                </div>
+                <span className="text-xs px-2 py-0.5 rounded-md bg-slate-700 text-slate-300 font-mono">
+                  {consolidatedRecentCounts.length} ítems • {recentCounts.length} reg.
+                </span>
               </div>
-              <span className="text-xs px-2 py-0.5 rounded-md bg-slate-700 text-slate-300 font-mono">
-                {recentCounts.length} registros
-              </span>
+              <div className="grid grid-cols-2 gap-1.5 bg-slate-900/80 p-1 rounded-xl border border-slate-700/60 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setCountsPanelView('consolidated')}
+                  className={`py-1.5 px-2.5 rounded-lg font-semibold transition-all cursor-pointer ${
+                    countsPanelView === 'consolidated'
+                      ? 'bg-cyan-600/30 text-cyan-200 border border-cyan-500/40'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Consolidado ({consolidatedRecentCounts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCountsPanelView('history')}
+                  className={`py-1.5 px-2.5 rounded-lg font-semibold transition-all cursor-pointer ${
+                    countsPanelView === 'history'
+                      ? 'bg-cyan-600/30 text-cyan-200 border border-cyan-500/40'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Historial ({recentCounts.length})
+                </button>
+              </div>
             </div>
 
             <div className="mt-4 space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
@@ -1419,6 +1539,61 @@ export default function CountingClient({
                 <p className="text-xs text-slate-400 text-center py-8">
                   Aún no se han registrado conteos en esta sesión.
                 </p>
+              ) : countsPanelView === 'consolidated' ? (
+                consolidatedRecentCounts.map((group) => {
+                  const packQty = group.item?.packQuantity || 1;
+                  const formattedTotal = formatStockBreakdown(group.effective.total, packQty).formatted;
+                  return (
+                    <div
+                      key={group.itemId}
+                      onClick={() => group.item && selectProduct(group.item)}
+                      className="bg-slate-900/60 border border-slate-700/60 hover:border-cyan-500/40 rounded-xl p-3 text-xs space-y-2 cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-white flex flex-wrap items-center gap-1.5">
+                            <span className="truncate">{group.item ? group.item.description : 'Artículo'}</span>
+                            {group.countsCount > 1 && (
+                              <span className="text-[10px] bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded border border-amber-500/30 font-mono font-bold shrink-0">
+                                Consolidado ({group.countsCount}x)
+                              </span>
+                            )}
+                            {group.effective.hasRecount && (
+                              <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-1.5 py-0.5 rounded border border-indigo-500/30 shrink-0">
+                                Reconteo
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-slate-400 font-mono mt-0.5">
+                            SKU: {group.item?.sku || '---'}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <span className="text-sm font-bold font-mono text-emerald-300 block">
+                            {formattedTotal}
+                          </span>
+                          <span className="text-[10px] text-slate-400 font-mono">
+                            {group.effective.total} fracc.
+                          </span>
+                        </div>
+                      </div>
+                      {group.locations.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-800/80">
+                          {group.locations.map((loc) => (
+                            <span
+                              key={loc.location}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 border border-slate-700/70 text-[10px] text-slate-300 font-mono"
+                            >
+                              <MapPin className="w-2.5 h-2.5 text-cyan-400" />
+                              <span>{loc.location}:</span>
+                              <strong className="text-cyan-200">{loc.formatted}</strong>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
               ) : (
                 recentCounts.map((count, idx) => {
                   const item = items.find((i) => i.id === count.itemId);
@@ -1436,12 +1611,18 @@ export default function CountingClient({
                             </span>
                           )}
                         </div>
-                        <div className="text-slate-400 font-mono mt-0.5 flex items-center gap-2">
+                        <div className="text-slate-400 font-mono mt-0.5 flex flex-wrap items-center gap-2">
                           <span>SKU: {item?.sku || '---'}</span>
                           <span>•</span>
                           <span>
                             {count.countedPacks} u, {count.countedLoose} f
                           </span>
+                          {count.locationScanned && (
+                            <>
+                              <span>•</span>
+                              <span className="text-cyan-300">{count.locationScanned}</span>
+                            </>
+                          )}
                         </div>
                         <div className="text-[10px] text-slate-400 mt-1 flex items-center gap-2">
                           <span>Por: {count.countedBy}</span>
@@ -1554,6 +1735,31 @@ export default function CountingClient({
               <span className="text-slate-400 block text-[10px] uppercase font-semibold">Producto</span>
               <span className="font-bold text-white block mt-0.5">{selectedItem.description}</span>
               <span className="font-mono text-cyan-400 text-[11px] block mt-0.5">SKU: {selectedItem.sku}</span>
+              {(() => {
+                const itemNovs = recentNovelties.filter((n) => n.itemId === selectedItem.id);
+                if (itemNovs.length === 0) return null;
+                const byType = new Map<string, number>();
+                for (const n of itemNovs) {
+                  byType.set(n.noveltyType, (byType.get(n.noveltyType) || 0) + (Number(n.quantity) || 0));
+                }
+                return (
+                  <div className="mt-2 pt-2 border-t border-slate-800 space-y-1">
+                    <span className="text-[10px] text-amber-300 font-semibold block">
+                      Novedades previas en esta sesión ({itemNovs.length}) — se consolidarán por tipo:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {Array.from(byType.entries()).map(([type, qty]) => (
+                        <span
+                          key={type}
+                          className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-200 font-mono text-[10px]"
+                        >
+                          {getNoveltyTypeLabel(type)}: <strong>{qty}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             <div>
@@ -1568,6 +1774,9 @@ export default function CountingClient({
                 <option value="cruce_mercancia">Solicitar Revisión de Cruce al Administrador</option>
                 <option value="mal_estado_averia">Reportar Mal Estado o Avería Física</option>
                 <option value="proxima_vencer">Reportar Fecha Próxima a Vencer</option>
+                <option value="vencido">Producto Vencido / Caducado</option>
+                <option value="empaque_danado">Empaque Dañado / Roto</option>
+                <option value="faltante_empaque">Faltante en Empaque</option>
                 <option value="otro">Otra Novedad de Inventario</option>
               </select>
 

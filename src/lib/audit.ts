@@ -66,7 +66,9 @@ export interface LegalModificationPayload {
     | 'security_account_unlocked'
     | 'discrepancy_approved'
     | 'discrepancy_rejected'
-    | 'master_catalog_imported';
+    | 'master_catalog_imported'
+    | 'shortage_session_created'
+    | 'shortage_item_added';
   entityType:
     | 'inventory_counts'
     | 'inventory_items'

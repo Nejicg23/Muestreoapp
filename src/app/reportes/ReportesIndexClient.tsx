@@ -14,6 +14,7 @@ import {
   Layers,
   FileSpreadsheet,
   Printer,
+  Scale,
 } from 'lucide-react';
 
 interface SessionItem {
@@ -59,7 +60,14 @@ export default function ReportesIndexClient({ sessions }: { sessions: SessionIte
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Link
+            href="/faltantes-sobrantes"
+            className="px-3.5 py-2 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-xs font-semibold text-cyan-200 border border-cyan-500/30 flex items-center gap-2 transition-colors"
+          >
+            <Scale className="w-4 h-4 text-cyan-400" />
+            <span>Faltantes / Sobrantes</span>
+          </Link>
           <Link
             href="/importar"
             className="px-3.5 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-xs font-medium text-white border border-white/[0.08] flex items-center gap-2 transition-colors"

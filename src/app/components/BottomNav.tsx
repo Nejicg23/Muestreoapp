@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Layers, Smartphone, Upload, Shield, AlertTriangle, FileText } from "lucide-react";
+import { Layers, Smartphone, Upload, Shield, AlertTriangle, FileText, Scale } from "lucide-react";
 import { checkCurrentUser } from "@/app/actions/auth";
 
 type UserRole = "admin" | "auditor" | "operator" | null;
@@ -11,6 +11,7 @@ type UserRole = "admin" | "auditor" | "operator" | null;
 const baseNavItems = [
   { href: "/", icon: Layers, label: "Sesiones" },
   { href: "/inventario-rapido", icon: Smartphone, label: "Rápido" },
+  { href: "/faltantes-sobrantes", icon: Scale, label: "Faltantes" },
   { href: "/novedades", icon: AlertTriangle, label: "Novedades" },
   { href: "/importar", icon: Upload, label: "Importar" },
 ];
@@ -52,7 +53,7 @@ export default function BottomNav({ initialRole = null }: { initialRole?: UserRo
       className="fixed bottom-0 left-0 right-0 z-50 bg-[#0C0C0E]/95 backdrop-blur-md border-t border-white/[0.08]"
       style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
     >
-      <div className="flex items-center justify-around h-16 max-w-lg mx-auto px-2">
+      <div className="flex items-center justify-around h-16 max-w-xl mx-auto px-1">
         {navItems.map(({ href, icon: Icon, label }) => {
           const isActive = href === "/" ? pathname === "/" : pathname?.startsWith(href);
           return (
@@ -60,19 +61,19 @@ export default function BottomNav({ initialRole = null }: { initialRole?: UserRo
               key={href}
               href={href}
               className={`
-                flex flex-col items-center justify-center gap-1 flex-1 h-full px-1 py-1
+                flex flex-col items-center justify-center gap-1 flex-1 min-w-0 h-full px-0.5 py-1
                 transition-colors duration-150 select-none
                 ${isActive ? "" : "text-[#71717A] hover:text-[#A1A1AA]"}
               `}
             >
               <div
                 className={`
-                  relative flex items-center justify-center w-12 h-7 rounded-full transition-colors duration-150
+                  relative flex items-center justify-center w-10 h-7 rounded-full transition-colors duration-150
                   ${isActive ? "bg-white/10 text-white" : "hover:bg-white/[0.04]"}
                 `}
               >
                 <Icon
-                  size={18}
+                  size={17}
                   className={`transition-colors duration-150 ${
                     isActive ? "text-white" : "text-[#71717A]"
                   }`}
@@ -80,7 +81,7 @@ export default function BottomNav({ initialRole = null }: { initialRole?: UserRo
                 />
               </div>
               <span
-                className={`text-[11px] tracking-tight leading-none transition-colors duration-150 ${
+                className={`text-[10px] tracking-tight leading-none truncate max-w-full transition-colors duration-150 ${
                   isActive
                     ? "text-white font-semibold"
                     : "text-[#71717A] font-normal"

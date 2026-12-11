@@ -51,6 +51,8 @@ import {
   ConsolidatedItem,
   InventorySummary,
   formatStockBreakdown,
+  consolidateNoveltiesByItem,
+  getNoveltyTypeLabel,
 } from '@/lib/inventory-consolidator';
 import { closeInventorySession } from '@/app/actions/sync';
 import { updateItemImage } from '@/app/conteo/[sessionid]/actions';
@@ -176,6 +178,12 @@ export default function ReportClient({
   const noveltiesOrDiffCount = itemsList.filter(
     (i) => i.status === 'surplus' || i.status === 'shortage' || i.requiresRecount || i.hasNovelties
   ).length;
+
+  // Consolidar novedades duplicadas por ítem detallando cantidades por tipo de novedad
+  const consolidatedNovelties = useMemo(
+    () => consolidateNoveltiesByItem(novelties, itemsList),
+    [novelties, itemsList]
+  );
 
   const surplusCount = itemsList.filter((i) => i.status === 'surplus' || i.difference > 0).length;
   const shortageCount = itemsList.filter((i) => i.status === 'shortage' || i.difference < 0).length;
@@ -476,7 +484,7 @@ export default function ReportClient({
       { Parámetro: 'Ítems Coincidentes (100% Exactos)', Valor: summary.matchedItems },
       { Parámetro: 'Ítems con Discrepancias', Valor: summary.discrepantItems },
       { Parámetro: 'Ítems que Requieren Reconteo', Valor: summary.requiresRecountCount },
-      { Parámetro: 'Ítems con Conteo Duplicado', Valor: itemsList.filter((i) => i.locationsCount > 1).length },
+      { Parámetro: 'Ítems con Conteo Duplicado', Valor: itemsList.filter((i) => i.countsCount > 1 || i.locationsCount > 1).length },
       { Parámetro: 'Total Novedades Físicas', Valor: summary.noveltiesTotal },
       { Parámetro: 'Ganancia por Sobrantes ($)', Valor: summary.totalSurplusCost },
       { Parámetro: 'Pérdida por Faltantes ($)', Valor: summary.totalShortageCost },
@@ -491,19 +499,26 @@ export default function ReportClient({
       const theo = formatStockBreakdown(item.systemStock, item.packQuantity);
       const counted = formatStockBreakdown(item.totalCounted, item.packQuantity);
       const diffBreakdown = formatStockBreakdown(Math.abs(item.difference), item.packQuantity);
-      const locationsText = item.locationsCount > 0
+      const locationsText = item.locationBreakdown && item.locationBreakdown.length > 0
+        ? item.locationBreakdown
+            .map((b) => `${b.location}: ${formatStockBreakdown(b.total, item.packQuantity).formatted}`)
+            .join(' | ')
+        : item.locationsCount > 0
         ? item.locations.join(' | ')
         : (item.location || '');
-      const hasMultipleLocations = item.locationsCount > 1;
+      const hasMultipleCounts = item.countsCount > 1 || item.locationsCount > 1;
+      const noveltyBreakdownText = item.noveltyBreakdown && item.noveltyBreakdown.length > 0
+        ? item.noveltyBreakdown.map((b) => `${b.label}: ${b.formatted}`).join(' | ')
+        : '';
 
       return {
         'SKU': item.sku,
         'Código de Barras': item.barcode || '',
         'Descripción del Producto': item.description,
         'Ubicación (Catálogo)': item.location || '',
-        'Ubicaciones de Conteo': locationsText,
-        'Veces Contado': item.locationsCount > 0 ? item.locationsCount : (item.countsCount > 0 ? item.countsCount : 0),
-        'Conteo Duplicado': hasMultipleLocations ? 'SÍ' : 'NO',
+        'Desglose Ubicaciones': locationsText,
+        'Veces Contado': item.countsCount > 0 ? item.countsCount : (item.locationsCount > 0 ? item.locationsCount : 0),
+        'Conteo Consolidado': hasMultipleCounts ? 'SÍ' : 'NO',
         'Factor (1xN)': `1x${item.packQuantity}`,
         'Stock Teórico (Fracc)': item.systemStock,
         'Stock Teórico (Desglose)': theo.formatted,
@@ -527,6 +542,7 @@ export default function ReportClient({
             : 'No Contado',
         'Requiere Reconteo': item.requiresRecount ? 'SÍ' : 'NO',
         'Novedades Reportadas': item.noveltiesCount > 0 ? `SÍ (${item.noveltiesCount})` : 'NO',
+        'Desglose Novedades': noveltyBreakdownText,
         'Lote': item.batchNumber || '',
         'Fecha Vencimiento': item.expirationDate
           ? new Date(item.expirationDate).toLocaleDateString('es-ES')
@@ -558,21 +574,46 @@ export default function ReportClient({
       XLSX.utils.book_append_sheet(wb, wsQuarantine, 'Cuarentena y Vencimientos');
     }
 
-    // Hoja 4: Novedades Físicas (si existen)
-    if (novelties.length > 0) {
-      const noveltyData = novelties.map((n) => ({
-        'Tipo de Novedad': n.noveltyType,
-        'Cantidad Afectada': n.quantity,
-        'Lote': n.batchNumber || 'N/A',
-        'Vencimiento': n.expirationDate
-          ? new Date(n.expirationDate).toLocaleDateString('es-ES')
-          : 'N/A',
-        'Observaciones': n.notes || '',
-        'Reportado Por': n.reportedBy,
-        'Fecha': new Date(n.createdAt).toLocaleString('es-ES'),
+    // Hoja 4: Novedades Físicas Consolidadas por Producto (si existen)
+    if (consolidatedNovelties.length > 0) {
+      const consolidatedNovData = consolidatedNovelties.map((group) => ({
+        'SKU': group.sku,
+        'Producto': group.description,
+        'Registros Consolidados': group.entriesCount,
+        'Total Afectado (Fracc)': group.totalQuantity,
+        'Total Afectado (Desglose)': group.formattedTotal,
+        'Desglose por Tipo de Novedad': group.breakdownByType
+          .map((b) => `${b.label}: ${b.formatted} (${b.totalQuantity} fracc.)`)
+          .join(' | '),
+        'Lotes': Array.from(new Set(group.entries.map((e) => e.batchNumber).filter(Boolean))).join(', ') || 'N/A',
+        'Observaciones': group.entries
+          .map((e) => `${getNoveltyTypeLabel(e.noveltyType)}: ${e.notes || 'Sin nota'}`)
+          .join(' | '),
       }));
+      const wsNovCons = XLSX.utils.json_to_sheet(consolidatedNovData);
+      XLSX.utils.book_append_sheet(wb, wsNovCons, 'Novedades Consolidadas');
+    }
+
+    // Hoja 5: Detalle Individual de Novedades (si existen)
+    if (novelties.length > 0) {
+      const noveltyData = novelties.map((n) => {
+        const matching = itemsList.find((x) => x.id === n.itemId);
+        return {
+          'SKU': matching?.sku || 'N/A',
+          'Producto': matching?.description || 'Ítem con novedad',
+          'Tipo de Novedad': getNoveltyTypeLabel(n.noveltyType),
+          'Cantidad Afectada': n.quantity,
+          'Lote': n.batchNumber || 'N/A',
+          'Vencimiento': n.expirationDate
+            ? new Date(n.expirationDate).toLocaleDateString('es-ES')
+            : 'N/A',
+          'Observaciones': n.notes || '',
+          'Reportado Por': n.reportedBy,
+          'Fecha': new Date(n.createdAt).toLocaleString('es-ES'),
+        };
+      });
       const wsNov = XLSX.utils.json_to_sheet(noveltyData);
-      XLSX.utils.book_append_sheet(wb, wsNov, 'Novedades Físicas');
+      XLSX.utils.book_append_sheet(wb, wsNov, 'Novedades Detalle');
     }
 
     const cleanTitle = session.title.replace(/[^a-zA-Z0-9-_]/g, '_');
@@ -1602,11 +1643,16 @@ export default function ReportClient({
                                 )}
                               </div>
 
-                              {/* Badges de Alerta */}
+                                {/* Badges de Alerta y Consolidación */}
                               <div className="flex flex-wrap items-center gap-1.5 mt-1">
                                 {item.requiresRecount && (
                                   <span className="px-2 py-0.5 rounded text-[9px] font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20">
                                     Requiere Reconteo
+                                  </span>
+                                )}
+                                {item.countsCount > 1 && (
+                                  <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-mono">
+                                    Consolidado ({item.countsCount} conteos)
                                   </span>
                                 )}
                                 {item.hasNovelties && (
@@ -1615,6 +1661,30 @@ export default function ReportClient({
                                   </span>
                                 )}
                               </div>
+                              {item.locationBreakdown && item.locationBreakdown.length > 1 && (
+                                <div className="flex flex-wrap gap-1 mt-1">
+                                  {item.locationBreakdown.map((loc) => (
+                                    <span
+                                      key={loc.location}
+                                      className="px-1.5 py-0.5 rounded bg-slate-900 border border-cyan-500/25 text-[9px] text-cyan-200 font-mono"
+                                    >
+                                      {loc.location}: <strong>{formatStockBreakdown(loc.total, item.packQuantity).formatted}</strong>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              {item.noveltyBreakdown && item.noveltyBreakdown.length > 0 && (
+                                <div className="flex flex-wrap gap-1 mt-1">
+                                  {item.noveltyBreakdown.map((nb) => (
+                                    <span
+                                      key={nb.noveltyType}
+                                      className="px-1.5 py-0.5 rounded bg-purple-950/50 border border-purple-500/30 text-[9px] text-purple-200 font-mono"
+                                    >
+                                      {nb.label}: <strong>{nb.formatted}</strong>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </td>
 
                             {/* Foto / Rótulo / Etiqueta */}
@@ -1839,7 +1909,7 @@ export default function ReportClient({
               </div>
             </div>
 
-            {(!novelties || novelties.length === 0) ? (
+            {(!consolidatedNovelties || consolidatedNovelties.length === 0) ? (
               <div className="p-8 text-center text-slate-400 bg-slate-950/60 rounded-2xl border border-slate-800">
                 <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto mb-2 opacity-80" />
                 <p className="font-bold text-white text-sm">Sin Novedades Físicas Especiales</p>
@@ -1849,106 +1919,208 @@ export default function ReportClient({
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {novelties.map((nov, idx) => {
-                  const matching = itemsList.find((x) => x.id === nov.itemId);
-                  const sku = matching?.sku || 'N/A';
-                  const description = matching?.description || nov.notes || 'Ítem con novedad';
-                  const img = nov.imageUrl || matching?.imageUrl;
+                {consolidatedNovelties.map((group) => {
+                  const isConsolidatedMulti = group.entriesCount > 1;
+                  const firstEntry = group.entries[0];
 
                   return (
                     <div
-                      key={nov.id || idx}
-                      className="bg-slate-950 border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row gap-4 hover:border-amber-500/40 transition-all shadow-md"
+                      key={group.key}
+                      className="bg-slate-950 border border-slate-800 rounded-2xl p-4 flex flex-col gap-3 hover:border-amber-500/40 transition-all shadow-md"
                     >
-                      {/* Evidencia Fotográfica */}
-                      {img ? (
-                        <div className="shrink-0 flex flex-col items-center justify-center">
-                          <img
-                            src={img}
-                            alt="Evidencia fotográfica"
-                            onClick={() => setViewImageModal({ url: img, title: `${sku} - ${description}` })}
-                            className="w-24 h-24 sm:w-28 sm:h-28 object-cover rounded-xl border border-amber-500/40 shadow cursor-pointer hover:opacity-90 transition-opacity"
-                            title="Haz clic para ver la imagen en tamaño completo"
-                          />
-                          <span className="text-[10px] text-amber-400 font-medium mt-1 cursor-pointer">
-                            Ver foto ampliada
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl bg-slate-900 border border-slate-800 flex flex-col items-center justify-center text-slate-400 shrink-0 text-center p-2">
-                          <Camera className="w-6 h-6 mb-1 opacity-40 text-slate-400" />
-                          <span className="text-[10px] text-slate-400">Sin foto adjunta</span>
-                        </div>
-                      )}
-
-                      {/* Datos del Ítem y Novedad */}
-                      <div className="flex-1 min-w-0 space-y-2">
-                        <div>
-                          <span className="font-mono text-[10px] text-amber-400 font-bold">
-                            SKU: {sku}
-                          </span>
-                          <h3 className="text-sm font-bold text-white leading-tight mt-0.5 break-words">
-                            {description}
-                          </h3>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2 text-xs">
-                          <div className="bg-slate-900/80 p-2 rounded-xl border border-slate-800">
-                            <span className="text-[10px] text-slate-400 block font-medium">Lote:</span>
-                            <span className="font-mono font-bold text-amber-300">
-                              {nov.batchNumber || 'N/A'}
+                      <div className="flex flex-col sm:flex-row gap-4">
+                        {/* Evidencia Fotográfica */}
+                        {group.primaryImageUrl ? (
+                          <div className="shrink-0 flex flex-col items-center justify-center">
+                            <img
+                              src={group.primaryImageUrl}
+                              alt="Evidencia fotográfica"
+                              onClick={() =>
+                                setViewImageModal({
+                                  url: group.primaryImageUrl!,
+                                  title: `${group.sku} - ${group.description}`,
+                                })
+                              }
+                              className="w-24 h-24 sm:w-28 sm:h-28 object-cover rounded-xl border border-amber-500/40 shadow cursor-pointer hover:opacity-90 transition-opacity"
+                              title="Haz clic para ver la imagen en tamaño completo"
+                            />
+                            <span className="text-[10px] text-amber-400 font-medium mt-1 cursor-pointer">
+                              Ver foto ampliada
                             </span>
                           </div>
-
-                          <div className="bg-slate-900/80 p-2 rounded-xl border border-slate-800">
-                            <span className="text-[10px] text-slate-400 block font-medium">Fecha:</span>
-                            <span className="font-mono font-bold text-cyan-300">
-                              {nov.expirationDate
-                                ? new Date(nov.expirationDate).toLocaleDateString('es-ES')
-                                : 'N/A'}
-                            </span>
-                          </div>
-
-                          <div className="bg-slate-900/80 p-2 rounded-xl border border-slate-800">
-                            <span className="text-[10px] text-slate-400 block font-medium">Cantidad:</span>
-                            <span className="font-mono font-bold text-emerald-400 text-sm">
-                              {nov.quantity} u
-                            </span>
-                          </div>
-
-                          <div className="bg-slate-900/80 p-2 rounded-xl border border-slate-800">
-                            <span className="text-[10px] text-slate-400 block font-medium">Tipo:</span>
-                            <span className="font-semibold text-slate-200 capitalize truncate block">
-                              {nov.noveltyType.replace('_', ' ')}
-                            </span>
-                          </div>
-                        </div>
-
-                        {nov.notes && (
-                          <div className="p-2.5 rounded-xl bg-amber-950/20 border border-amber-500/20 text-xs">
-                            <span className="text-[10px] text-amber-400 font-bold block mb-0.5">
-                              Nota / Detalle:
-                            </span>
-                            <p className="text-slate-200 whitespace-pre-wrap leading-relaxed">
-                              {nov.notes}
-                            </p>
+                        ) : (
+                          <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl bg-slate-900 border border-slate-800 flex flex-col items-center justify-center text-slate-400 shrink-0 text-center p-2">
+                            <Camera className="w-6 h-6 mb-1 opacity-40 text-slate-400" />
+                            <span className="text-[10px] text-slate-400">Sin foto adjunta</span>
                           </div>
                         )}
 
-                        <div className="text-[10px] text-slate-400 flex items-center justify-between pt-1">
-                          <span>
-                            Reportado por: <strong className="text-slate-300">{nov.reportedBy}</strong>
-                          </span>
-                          {nov.createdAt && (
-                            <span>
-                              {new Date(nov.createdAt).toLocaleTimeString('es-ES', {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </span>
+                        {/* Datos Consolidados del Ítem */}
+                        <div className="flex-1 min-w-0 space-y-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-[10px] text-amber-400 font-bold">
+                                SKU: {group.sku}
+                              </span>
+                              {isConsolidatedMulti && (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 font-mono text-[9px] font-bold">
+                                  Consolidado ({group.entriesCount} registros)
+                                </span>
+                              )}
+                            </div>
+                            <h3 className="text-sm font-bold text-white leading-tight mt-0.5 break-words">
+                              {group.description}
+                            </h3>
+                          </div>
+
+                          {/* Total Consolidado + Desglose por Tipo de Novedad */}
+                          <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="text-[10px] text-slate-400 font-semibold uppercase">
+                                Total Afectado Consolidado
+                              </span>
+                              <span className="font-mono font-bold text-emerald-400 text-sm">
+                                {group.formattedTotal}{' '}
+                                <span className="text-[10px] text-slate-400 font-normal">
+                                  ({group.totalQuantity} fracc.)
+                                </span>
+                              </span>
+                            </div>
+
+                            <div className="space-y-1 pt-1.5 border-t border-slate-800">
+                              <span className="text-[10px] text-amber-300 font-semibold block">
+                                Desglose por tipo de novedad:
+                              </span>
+                              <div className="flex flex-wrap gap-1.5">
+                                {group.breakdownByType.map((b) => (
+                                  <span
+                                    key={b.noveltyType}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-200 font-mono text-[10px]"
+                                  >
+                                    <span className="font-sans font-semibold">{b.label}:</span>
+                                    <strong>{b.formatted}</strong>
+                                    {group.packQuantity > 1 && (
+                                      <span className="opacity-75">({b.totalQuantity} f)</span>
+                                    )}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Si es un solo registro, mostrar lote/fecha/nota directo */}
+                          {!isConsolidatedMulti && firstEntry && (
+                            <>
+                              <div className="grid grid-cols-2 gap-2 text-xs">
+                                <div className="bg-slate-900/80 p-2 rounded-xl border border-slate-800">
+                                  <span className="text-[10px] text-slate-400 block font-medium">Lote:</span>
+                                  <span className="font-mono font-bold text-amber-300">
+                                    {firstEntry.batchNumber || 'N/A'}
+                                  </span>
+                                </div>
+                                <div className="bg-slate-900/80 p-2 rounded-xl border border-slate-800">
+                                  <span className="text-[10px] text-slate-400 block font-medium">Fecha:</span>
+                                  <span className="font-mono font-bold text-cyan-300">
+                                    {firstEntry.expirationDate
+                                      ? new Date(firstEntry.expirationDate).toLocaleDateString('es-ES')
+                                      : 'N/A'}
+                                  </span>
+                                </div>
+                              </div>
+                              {firstEntry.notes && (
+                                <div className="p-2.5 rounded-xl bg-amber-950/20 border border-amber-500/20 text-xs">
+                                  <span className="text-[10px] text-amber-400 font-bold block mb-0.5">
+                                    Nota / Detalle:
+                                  </span>
+                                  <p className="text-slate-200 whitespace-pre-wrap leading-relaxed">
+                                    {firstEntry.notes}
+                                  </p>
+                                </div>
+                              )}
+                              <div className="text-[10px] text-slate-400 flex items-center justify-between pt-1">
+                                <span>
+                                  Reportado por: <strong className="text-slate-300">{firstEntry.reportedBy}</strong>
+                                </span>
+                                {firstEntry.createdAt && (
+                                  <span>
+                                    {new Date(firstEntry.createdAt).toLocaleTimeString('es-ES', {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </span>
+                                )}
+                              </div>
+                            </>
                           )}
                         </div>
                       </div>
+
+                      {/* Si tiene múltiples registros consolidados, detallar cada registro individual abajo */}
+                      {isConsolidatedMulti && (
+                        <div className="pt-2.5 border-t border-slate-800 space-y-1.5">
+                          <span className="text-[10px] font-bold text-slate-400 uppercase block">
+                            Detalle individual de registros consolidados ({group.entriesCount}):
+                          </span>
+                          <div className="space-y-1.5">
+                            {group.entries.map((entry, eIdx) => {
+                              const entryFmt = formatStockBreakdown(
+                                Number(entry.quantity) || 0,
+                                group.packQuantity
+                              ).formatted;
+                              return (
+                                <div
+                                  key={entry.id || eIdx}
+                                  className="p-2 rounded-xl bg-slate-900/70 border border-slate-800/80 text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
+                                >
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-200 border border-purple-500/30 text-[9px] font-bold">
+                                        {getNoveltyTypeLabel(entry.noveltyType)}
+                                      </span>
+                                      <span className="font-mono font-bold text-emerald-300">
+                                        {entryFmt}
+                                      </span>
+                                      {entry.batchNumber && (
+                                        <span className="font-mono text-amber-300 text-[10px]">
+                                          • Lote: {entry.batchNumber}
+                                        </span>
+                                      )}
+                                      {entry.expirationDate && (
+                                        <span className="font-mono text-cyan-300 text-[10px]">
+                                          • {new Date(entry.expirationDate).toLocaleDateString('es-ES')}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {entry.notes && (
+                                      <p className="text-slate-300 text-[10px] leading-snug">
+                                        {entry.notes}
+                                      </p>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    {entry.imageUrl && entry.imageUrl !== group.primaryImageUrl && (
+                                      <img
+                                        src={entry.imageUrl}
+                                        alt="Evidencia"
+                                        onClick={() =>
+                                          setViewImageModal({
+                                            url: entry.imageUrl!,
+                                            title: `${group.sku} - ${getNoveltyTypeLabel(entry.noveltyType)}`,
+                                          })
+                                        }
+                                        className="w-8 h-8 object-cover rounded-lg border border-amber-500/40 cursor-pointer"
+                                      />
+                                    )}
+                                    <span className="text-[10px] text-slate-400">
+                                      {entry.reportedBy}
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -2888,14 +3060,14 @@ export default function ReportClient({
       {/* ============================================================== */}
       {/* SECCIÓN SOLO PARA IMPRESIÓN (TABLA DE NOVEDADES EN PDF)        */}
       {/* ============================================================== */}
-      {reportView !== 'quick_a6' && novelties && novelties.length > 0 && (
+      {reportView !== 'quick_a6' && consolidatedNovelties && consolidatedNovelties.length > 0 && (
         <div className="print-only mt-8 page-break">
           <div className="border-b-2 border-slate-900 pb-1 mb-3">
             <h2 className="text-sm font-semibold uppercase text-slate-900">
-              DETALLE DE NOVEDADES E INCIDENCIAS FÍSICAS REPORTADAS ({novelties.length})
+              DETALLE CONSOLIDADO DE NOVEDADES E INCIDENCIAS FÍSICAS ({consolidatedNovelties.length} productos • {novelties.length} registros)
             </h2>
             <p className="text-[10px] text-slate-600">
-              Registro con evidencia fotográfica, lote, vencimiento, cantidad y notas de auditoría
+              Consolidado por producto con desglose de cantidades por tipo de novedad, lote, vencimiento y notas de auditoría
             </p>
           </div>
 
@@ -2904,55 +3076,65 @@ export default function ReportClient({
               <tr className="bg-slate-200 text-slate-900 font-bold">
                 <th className="border border-slate-400 p-1.5 text-center w-16">Foto</th>
                 <th className="border border-slate-400 p-1.5 text-left">SKU / Producto</th>
-                <th className="border border-slate-400 p-1.5 text-center">Lote</th>
-                <th className="border border-slate-400 p-1.5 text-center">Fecha</th>
-                <th className="border border-slate-400 p-1.5 text-right">Cantidad</th>
-                <th className="border border-slate-400 p-1.5 text-left">Observaciones / Notas</th>
+                <th className="border border-slate-400 p-1.5 text-right">Total Afectado</th>
+                <th className="border border-slate-400 p-1.5 text-left">Desglose por Tipo de Novedad</th>
+                <th className="border border-slate-400 p-1.5 text-left">Lotes / Fechas / Notas</th>
                 <th className="border border-slate-400 p-1.5 text-left">Reportó</th>
               </tr>
             </thead>
             <tbody>
-              {novelties.map((nov, idx) => {
-                const matching = itemsList.find((x) => x.id === nov.itemId);
-                const img = nov.imageUrl || matching?.imageUrl;
-
-                return (
-                  <tr key={idx} className="border-b border-slate-300">
-                    <td className="border border-slate-400 p-1 text-center">
-                      {img ? (
-                        <img
-                          src={img}
-                          alt="Evidencia"
-                          className="w-14 h-14 object-cover mx-auto rounded border border-slate-300"
-                        />
-                      ) : (
-                        <span className="text-[9px] text-slate-500 italic">Sin foto</span>
-                      )}
-                    </td>
-                    <td className="border border-slate-400 p-1.5 align-top">
-                      <div className="font-mono font-bold text-slate-900">{matching?.sku || 'N/A'}</div>
-                      <div className="font-semibold text-slate-800">{matching?.description || nov.notes}</div>
-                    </td>
-                    <td className="border border-slate-400 p-1.5 text-center font-mono font-bold align-top">
-                      {nov.batchNumber || 'N/A'}
-                    </td>
-                    <td className="border border-slate-400 p-1.5 text-center font-mono align-top">
-                      {nov.expirationDate
-                        ? new Date(nov.expirationDate).toLocaleDateString('es-ES')
-                        : 'N/A'}
-                    </td>
-                    <td className="border border-slate-400 p-1.5 text-right font-mono font-bold text-slate-900 align-top">
-                      {nov.quantity} u
-                    </td>
-                    <td className="border border-slate-400 p-1.5 text-slate-800 align-top">
-                      {nov.notes || '—'}
-                    </td>
-                    <td className="border border-slate-400 p-1.5 text-slate-700 font-medium align-top">
-                      {nov.reportedBy}
-                    </td>
-                  </tr>
-                );
-              })}
+              {consolidatedNovelties.map((group) => (
+                <tr key={group.key} className="border-b border-slate-300">
+                  <td className="border border-slate-400 p-1 text-center">
+                    {group.primaryImageUrl ? (
+                      <img
+                        src={group.primaryImageUrl}
+                        alt="Evidencia"
+                        className="w-14 h-14 object-cover mx-auto rounded border border-slate-300"
+                      />
+                    ) : (
+                      <span className="text-[9px] text-slate-500 italic">Sin foto</span>
+                    )}
+                  </td>
+                  <td className="border border-slate-400 p-1.5 align-top">
+                    <div className="font-mono font-bold text-slate-900">{group.sku}</div>
+                    <div className="font-semibold text-slate-800">{group.description}</div>
+                    {group.entriesCount > 1 && (
+                      <div className="text-[9px] font-mono text-slate-600">
+                        Consolidado ({group.entriesCount} registros)
+                      </div>
+                    )}
+                  </td>
+                  <td className="border border-slate-400 p-1.5 text-right font-mono font-bold text-slate-900 align-top">
+                    <div>{group.formattedTotal}</div>
+                    <div className="text-[9px] text-slate-600 font-normal">
+                      ({group.totalQuantity} fracc.)
+                    </div>
+                  </td>
+                  <td className="border border-slate-400 p-1.5 text-slate-800 align-top">
+                    {group.breakdownByType.map((b) => (
+                      <div key={b.noveltyType} className="leading-snug">
+                        <strong>{b.label}:</strong> {b.formatted}
+                      </div>
+                    ))}
+                  </td>
+                  <td className="border border-slate-400 p-1.5 text-slate-800 align-top">
+                    {group.entries.map((entry, idx) => (
+                      <div key={entry.id || idx} className="leading-snug mb-0.5">
+                        <span className="font-semibold">{getNoveltyTypeLabel(entry.noveltyType)}</span>
+                        {entry.batchNumber ? ` • Lote ${entry.batchNumber}` : ''}
+                        {entry.expirationDate
+                          ? ` • ${new Date(entry.expirationDate).toLocaleDateString('es-ES')}`
+                          : ''}
+                        {entry.notes ? `: ${entry.notes}` : ''}
+                      </div>
+                    ))}
+                  </td>
+                  <td className="border border-slate-400 p-1.5 text-slate-700 font-medium align-top">
+                    {Array.from(new Set(group.entries.map((e) => e.reportedBy))).join(', ')}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>

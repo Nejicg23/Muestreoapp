@@ -5,6 +5,8 @@ import {
   calculateBreakdown,
   computeEffectiveItemCount,
   consolidateSessionData,
+  consolidateQuickCountItems,
+  consolidateNoveltiesByItem,
 } from '../src/lib/inventory-consolidator';
 
 describe('formatStockBreakdown', () => {
@@ -231,5 +233,203 @@ describe('consolidateSessionData', () => {
     assert.equal(summary.totalSurplusCost, 12);
     assert.equal(summary.totalShortageCost, 50);
     assert.equal(summary.netCostImpact, -38);
+  });
+});
+
+
+describe('consolidateQuickCountItems', () => {
+  it('consolida conteos duplicados de un mismo ítem en 3 locaciones sin duplicar el stock teórico', () => {
+    const result = consolidateQuickCountItems([
+      {
+        originalItemId: 'item-1',
+        sku: 'MED-100',
+        barcode: '786100',
+        description: 'Paracetamol 500mg Caja x30',
+        packQuantity: 30,
+        unitCost: 0.5,
+        boxCost: 15,
+        location: 'Pasillo A',
+        externalPacks: 3,
+        externalLoose: 0,
+        countedPacks: 1,
+        countedLoose: 15,
+      },
+      {
+        originalItemId: 'item-1',
+        sku: 'MED-100',
+        barcode: '786100',
+        description: 'Paracetamol 500mg Caja x30',
+        packQuantity: 30,
+        unitCost: 0.5,
+        boxCost: 15,
+        location: 'Bodega B',
+        externalPacks: 3,
+        externalLoose: 0,
+        countedPacks: 1,
+        countedLoose: 20,
+      },
+      {
+        originalItemId: 'item-1',
+        sku: 'MED-100',
+        barcode: '786100',
+        description: 'Paracetamol 500mg Caja x30',
+        packQuantity: 30,
+        unitCost: 0.5,
+        boxCost: 15,
+        location: 'Mostrador',
+        externalPacks: 0,
+        externalLoose: 0,
+        countedPacks: 0,
+        countedLoose: 5,
+      },
+    ]);
+
+    assert.equal(result.length, 1);
+    const consolidated = result[0];
+    // 45 + 50 + 5 = 100 fracciones -> 3 cajas y 10 fracciones
+    assert.equal(consolidated.countedPacks, 3);
+    assert.equal(consolidated.countedLoose, 10);
+    // Stock sistema se mantiene en 3u 0f (no se triplica)
+    assert.equal(consolidated.externalPacks, 3);
+    assert.equal(consolidated.externalLoose, 0);
+    assert.equal(consolidated.mergedCount, 3);
+    assert.equal(consolidated.locationEntries.length, 3);
+    assert.equal(consolidated.location, 'Pasillo A / Bodega B / Mostrador');
+  });
+
+  it('consolida duplicados en novedades detallando cantidades por cada tipo de novedad', () => {
+    const result = consolidateQuickCountItems([
+      {
+        originalItemId: 'item-2',
+        sku: 'MED-200',
+        barcode: '786200',
+        description: 'Ibuprofeno 400mg Caja x20',
+        packQuantity: 20,
+        unitCost: 1,
+        location: 'Estante 1',
+        batchNumber: 'L-01',
+        expirationDate: '2026-12-30',
+        externalPacks: 0,
+        externalLoose: 0,
+        countedPacks: 2,
+        countedLoose: 0,
+        hasNovelty: true,
+        noveltyType: 'proxima_vencer',
+        noveltyNotes: 'Vence en 30 días',
+      },
+      {
+        originalItemId: 'item-2',
+        sku: 'MED-200',
+        barcode: '786200',
+        description: 'Ibuprofeno 400mg Caja x20',
+        packQuantity: 20,
+        unitCost: 1,
+        location: 'Estante 2',
+        batchNumber: 'L-02',
+        expirationDate: '2027-06-15',
+        externalPacks: 0,
+        externalLoose: 0,
+        countedPacks: 0,
+        countedLoose: 15,
+        hasNovelty: true,
+        noveltyType: 'mal_estado_averia',
+        noveltyNotes: 'Blíster roto',
+      },
+      {
+        originalItemId: 'item-2',
+        sku: 'MED-200',
+        barcode: '786200',
+        description: 'Ibuprofeno 400mg Caja x20',
+        packQuantity: 20,
+        unitCost: 1,
+        location: 'Bodega',
+        batchNumber: 'L-01',
+        expirationDate: '2026-12-30',
+        externalPacks: 0,
+        externalLoose: 0,
+        countedPacks: 0,
+        countedLoose: 10,
+        hasNovelty: true,
+        noveltyType: 'proxima_vencer',
+        noveltyNotes: 'Segundo lote cercano',
+      },
+    ]);
+
+    assert.equal(result.length, 1);
+    const item = result[0];
+    // Total: 40 + 15 + 10 = 65 fracc -> 3u 5f
+    assert.equal(item.countedPacks, 3);
+    assert.equal(item.countedLoose, 5);
+    assert.equal(item.noveltyEntries.length, 3);
+    assert.equal(item.noveltyBreakdown.length, 2);
+
+    const prox = item.noveltyBreakdown.find((b) => b.noveltyType === 'proxima_vencer')!;
+    assert.equal(prox.totalQuantity, 50);
+    assert.equal(prox.formatted, '2 u 10 f');
+    assert.equal(prox.entriesCount, 2);
+
+    const averia = item.noveltyBreakdown.find((b) => b.noveltyType === 'mal_estado_averia')!;
+    assert.equal(averia.totalQuantity, 15);
+    assert.equal(averia.formatted, '15 f');
+    assert.equal(averia.entriesCount, 1);
+  });
+});
+
+describe('consolidateNoveltiesByItem', () => {
+  it('agrupa novedades repetidas del mismo ítem y desglosa por tipo', () => {
+    const groups = consolidateNoveltiesByItem(
+      [
+        {
+          id: 'n1',
+          itemId: 'item-1',
+          noveltyType: 'mal_estado_averia',
+          quantity: '10',
+          batchNumber: 'L1',
+          notes: 'Caja golpeada',
+          reportedBy: 'Op1',
+        },
+        {
+          id: 'n2',
+          itemId: 'item-1',
+          noveltyType: 'proxima_vencer',
+          quantity: '25',
+          batchNumber: 'L2',
+          notes: 'Vence pronto',
+          reportedBy: 'Op1',
+        },
+        {
+          id: 'n3',
+          itemId: 'item-1',
+          noveltyType: 'mal_estado_averia',
+          quantity: '5',
+          batchNumber: 'L3',
+          notes: 'Humedad',
+          reportedBy: 'Op2',
+        },
+      ],
+      [
+        {
+          id: 'item-1',
+          sku: 'SKU-A',
+          description: 'Amoxicilina x10',
+          packQuantity: 10,
+          location: 'A1',
+        },
+      ]
+    );
+
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].totalQuantity, 40);
+    assert.equal(groups[0].formattedTotal, '4 u');
+    assert.equal(groups[0].entriesCount, 3);
+    assert.equal(groups[0].breakdownByType.length, 2);
+
+    const averia = groups[0].breakdownByType.find((b) => b.noveltyType === 'mal_estado_averia')!;
+    assert.equal(averia.totalQuantity, 15);
+    assert.equal(averia.formatted, '1 u 5 f');
+
+    const prox = groups[0].breakdownByType.find((b) => b.noveltyType === 'proxima_vencer')!;
+    assert.equal(prox.totalQuantity, 25);
+    assert.equal(prox.formatted, '2 u 5 f');
   });
 });

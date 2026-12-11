@@ -12,6 +12,11 @@ import { logLegalModification } from '@/lib/audit';
 import { requireServerAuth, generatePublicReportToken } from '@/lib/auth';
 import { persistEvidenceImage } from '@/lib/media-storage';
 import { ensureSchemaUpToDate } from '@/db/ensure-schema';
+import {
+  consolidateQuickCountItems,
+  QuickLocationEntry,
+  QuickNoveltyEntry,
+} from '@/lib/inventory-consolidator';
 import crypto from 'crypto';
 
 export interface QuickCountItemInput {
@@ -37,6 +42,9 @@ export interface QuickCountItemInput {
   hasNovelty?: boolean;
   noveltyType?: string;
   noveltyNotes?: string;
+  // Entradas individuales cuando el operador consolida múltiples locaciones o novedades
+  locationEntries?: QuickLocationEntry[];
+  noveltyEntries?: QuickNoveltyEntry[];
 }
 
 export interface QuickInventoryPayload {
@@ -129,9 +137,12 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
       return { success: false, error: 'Debes seleccionar al menos un ítem para realizar el inventario rápido.' };
     }
 
+    // Consolidar automáticamente ítems duplicados (mismo SKU/ID contados en distintas locaciones o con múltiples novedades)
+    const consolidatedInputs = consolidateQuickCountItems(payload.items);
+
     const sessionTitle =
       payload.auditTitle?.trim() ||
-      `Inventario Rápido - ${new Date().toLocaleDateString('es-ES')} (${payload.items.length} ítems)`;
+      `Inventario Rápido - ${new Date().toLocaleDateString('es-ES')} (${consolidatedInputs.length} ítems)`;
 
     const auditCreatedAt = payload.auditDate ? new Date(payload.auditDate) : new Date();
 
@@ -149,19 +160,45 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
       physicalCounted: string;
       diffFractions: number;
       isMatched: boolean;
+      locationsCount: number;
+      noveltyBreakdown?: Array<{ noveltyType: string; label: string; totalQuantity: number; formatted: string }>;
     }> = [];
 
-    // Persistir fotografías en Supabase Storage (con fallback Base64) antes de abrir la transacción SQL
+    // Persistir fotografías (principal + entradas por ubicación + entradas de novedad) en Supabase Storage
     const persistedImages = await Promise.all(
-      payload.items.map((itemInput) =>
-        persistEvidenceImage(itemInput.imageUrl, 'counts', itemInput.sku || itemInput.originalItemId)
-      )
+      consolidatedInputs.map(async (itemInput) => {
+        const mainImg = await persistEvidenceImage(
+          itemInput.imageUrl,
+          'counts',
+          itemInput.sku || itemInput.originalItemId
+        );
+        const locationImgs = await Promise.all(
+          itemInput.locationEntries.map((loc, locIdx) =>
+            persistEvidenceImage(
+              loc.imageUrl,
+              'counts',
+              `${itemInput.sku || itemInput.originalItemId}-loc-${locIdx}`
+            )
+          )
+        );
+        const noveltyImgs = await Promise.all(
+          itemInput.noveltyEntries.map((nov, novIdx) =>
+            persistEvidenceImage(
+              nov.imageUrl,
+              'novelties',
+              `${itemInput.sku || itemInput.originalItemId}-nov-${novIdx}`
+            )
+          )
+        );
+        return { mainImg, locationImgs, noveltyImgs };
+      })
     );
 
     // Precalcular métricas y preparar filas para inserción atómica por lotes
-    const prepared = payload.items.map((itemInput, idx) => {
+    const prepared = consolidatedInputs.map((itemInput, idx) => {
       const factor = Math.max(1, itemInput.packQuantity || 1);
-      const resolvedImageUrl = persistedImages[idx];
+      const { mainImg, locationImgs, noveltyImgs } = persistedImages[idx];
+      const resolvedImageUrl = mainImg || locationImgs.find(Boolean) || noveltyImgs.find(Boolean) || null;
       const theoreticalFractions = (itemInput.externalPacks * factor) + itemInput.externalLoose;
       const physicalFractions = (itemInput.countedPacks * factor) + itemInput.countedLoose;
       const diff = physicalFractions - theoreticalFractions;
@@ -192,6 +229,15 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
         physicalCounted: `${itemInput.countedPacks} u ${itemInput.countedLoose} f (${physicalFractions} fracc.)`,
         diffFractions: diff,
         isMatched: diff === 0,
+        locationsCount: itemInput.locationEntries.length,
+        noveltyBreakdown: itemInput.noveltyBreakdown.length > 0
+          ? itemInput.noveltyBreakdown.map((b) => ({
+              noveltyType: b.noveltyType,
+              label: b.label,
+              totalQuantity: b.totalQuantity,
+              formatted: b.formatted,
+            }))
+          : undefined,
       });
 
       return {
@@ -203,6 +249,8 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
         rawCostVal,
         unitCostVal,
         resolvedImageUrl,
+        locationImgs,
+        noveltyImgs,
         expDate: itemInput.expirationDate ? new Date(itemInput.expirationDate) : null,
       };
     });
@@ -249,44 +297,77 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
         }
       }
 
-      const countRows = prepared.map((p, idx) => ({
-        sessionId: createdSession.id,
-        itemId: createdItemIds[idx],
-        inputQuantity: p.physicalFractions.toString(),
-        inputUnit: 'unit',
-        countedPacks: p.itemInput.countedPacks,
-        countedLoose: p.itemInput.countedLoose.toString(),
-        countedQuantity: p.physicalFractions.toString(),
-        locationScanned: p.itemInput.location || null,
-        batchNumber: p.itemInput.batchNumber || null,
-        expirationDate: p.expDate,
-        imageUrl: p.resolvedImageUrl,
-        countedBy: effectiveUser,
-        inputMethod: 'manual',
-        isRecount: false,
-      }));
+      // Insertar un registro en inventory_counts por cada ubicación/entrada consolidada
+      // para preservar trazabilidad completa por ubicación en reportes y auditoría
+      const countRows: Array<typeof inventoryCounts.$inferInsert> = [];
+      prepared.forEach((p, idx) => {
+        const itemId = createdItemIds[idx];
+        if (p.itemInput.locationEntries.length > 0) {
+          p.itemInput.locationEntries.forEach((locEntry, locIdx) => {
+            countRows.push({
+              sessionId: createdSession.id,
+              itemId,
+              inputQuantity: locEntry.totalFractions.toString(),
+              inputUnit: 'unit',
+              countedPacks: locEntry.countedPacks,
+              countedLoose: locEntry.countedLoose.toString(),
+              countedQuantity: locEntry.totalFractions.toString(),
+              locationScanned: locEntry.location || p.itemInput.location || null,
+              batchNumber: locEntry.batchNumber || p.itemInput.batchNumber || null,
+              expirationDate: locEntry.expirationDate ? new Date(locEntry.expirationDate) : p.expDate,
+              imageUrl: p.locationImgs[locIdx] || p.resolvedImageUrl,
+              countedBy: effectiveUser,
+              inputMethod: 'manual',
+              isRecount: false,
+            });
+          });
+        } else {
+          countRows.push({
+            sessionId: createdSession.id,
+            itemId,
+            inputQuantity: p.physicalFractions.toString(),
+            inputUnit: 'unit',
+            countedPacks: p.itemInput.countedPacks,
+            countedLoose: p.itemInput.countedLoose.toString(),
+            countedQuantity: p.physicalFractions.toString(),
+            locationScanned: p.itemInput.location || null,
+            batchNumber: p.itemInput.batchNumber || null,
+            expirationDate: p.expDate,
+            imageUrl: p.resolvedImageUrl,
+            countedBy: effectiveUser,
+            inputMethod: 'manual',
+            isRecount: false,
+          });
+        }
+      });
 
       for (let i = 0; i < countRows.length; i += chunkSize) {
         await tx.insert(inventoryCounts).values(countRows.slice(i, i + chunkSize));
       }
 
-      const noveltyRows = prepared
-        .map((p, idx) => {
-          if (!p.itemInput.hasNovelty) return null;
-          const totalFractions = (p.itemInput.countedPacks * p.factor) + (p.itemInput.countedLoose || 0);
-          return {
-            sessionId: createdSession.id,
-            itemId: createdItemIds[idx],
-            noveltyType: p.itemInput.noveltyType || 'novedad_fisica',
-            quantity: (totalFractions > 0 ? totalFractions : 1).toString(),
-            batchNumber: p.itemInput.batchNumber || null,
-            expirationDate: p.expDate,
-            imageUrl: p.resolvedImageUrl,
-            notes: p.itemInput.noveltyNotes || 'Reporte de novedad física',
-            reportedBy: effectiveUser,
-          };
-        })
-        .filter((r): r is NonNullable<typeof r> => r !== null);
+      // Insertar cada novedad individual vinculada al único ítem consolidado
+      // para que el reporte muestre el total consolidado + el desglose exacto por tipo de novedad
+      const noveltyRows: Array<typeof inventoryNovelties.$inferInsert> = [];
+      prepared.forEach((p, idx) => {
+        const itemId = createdItemIds[idx];
+        if (p.itemInput.noveltyEntries.length > 0) {
+          p.itemInput.noveltyEntries.forEach((novEntry, novIdx) => {
+            const locSuffix = novEntry.location ? ` [Ubicación: ${novEntry.location}]` : '';
+            const baseNote = novEntry.notes?.trim() || 'Reporte de novedad física';
+            noveltyRows.push({
+              sessionId: createdSession.id,
+              itemId,
+              noveltyType: novEntry.noveltyType || 'novedad_fisica',
+              quantity: (novEntry.quantity > 0 ? novEntry.quantity : 1).toString(),
+              batchNumber: novEntry.batchNumber || p.itemInput.batchNumber || null,
+              expirationDate: novEntry.expirationDate ? new Date(novEntry.expirationDate) : p.expDate,
+              imageUrl: p.noveltyImgs[novIdx] || p.resolvedImageUrl,
+              notes: locSuffix && !baseNote.includes(novEntry.location || '') ? `${baseNote}${locSuffix}` : baseNote,
+              reportedBy: effectiveUser,
+            });
+          });
+        }
+      });
 
       for (let i = 0; i < noveltyRows.length; i += chunkSize) {
         await tx.insert(inventoryNovelties).values(noveltyRows.slice(i, i + chunkSize));
@@ -297,6 +378,8 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
         for (const p of prepared) {
           if (
             p.itemInput.originalItemId &&
+            !p.itemInput.originalItemId.startsWith('manual-') &&
+            !p.itemInput.originalItemId.startsWith('imported-') &&
             (Number(p.unitCostVal) > 0 || p.itemInput.batchNumber || p.itemInput.expirationDate || p.resolvedImageUrl)
           ) {
             await tx
@@ -319,7 +402,7 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
         sessionId: createdSession.id,
         operator: effectiveUser,
         role: effectiveRole,
-        itemsCount: payload.items.length,
+        itemsCount: consolidatedInputs.length,
         theoreticalTotal: totalTheoreticalFractions,
         physicalTotal: totalPhysicalFractions,
         totalSurplusFractions,
@@ -350,11 +433,12 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
       entityId: newSession.id,
       previousValue: null,
       newValue: {
-        totalItems: payload.items.length,
+        totalItems: consolidatedInputs.length,
+        rawEntriesCount: payload.items.length,
         totalTheoreticalFractions,
         totalPhysicalFractions,
         matchedCount,
-        discrepantCount: payload.items.length - matchedCount,
+        discrepantCount: consolidatedInputs.length - matchedCount,
         closedHash,
         itemsSummary: auditSummaryItems,
       },
@@ -369,12 +453,12 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
       shareToken,
       closedHash,
       summary: {
-        totalItems: payload.items.length,
+        totalItems: consolidatedInputs.length,
         matchedCount,
-        discrepantCount: payload.items.length - matchedCount,
+        discrepantCount: consolidatedInputs.length - matchedCount,
         totalTheoreticalFractions,
         totalPhysicalFractions,
-        accuracyPercentage: Math.round((matchedCount / payload.items.length) * 100),
+        accuracyPercentage: Math.round((matchedCount / consolidatedInputs.length) * 100),
       },
     };
   } catch (error: any) {
