@@ -60,44 +60,68 @@ export async function recordDirectCount(payload: {
       return { success: false, error: 'La cantidad ingresada debe ser un número mayor o igual a 0.' };
     }
 
+    const [item] = await db
+      .select({ id: inventoryItems.id, packQuantity: inventoryItems.packQuantity })
+      .from(inventoryItems)
+      .where(
+        and(
+          eq(inventoryItems.id, payload.itemId),
+          eq(inventoryItems.sessionId, payload.sessionId)
+        )
+      )
+      .limit(1);
+
+    if (!item) {
+      return { success: false, error: 'El producto no pertenece a esta sesión de inventario.' };
+    }
+
     const effectiveIsRecount =
       Boolean(payload.isRecount) && (auth.user.role === 'admin' || auth.user.role === 'auditor');
 
     const breakdown = calculateBreakdown(
       payload.inputQuantity,
       payload.inputUnit,
-      payload.packQuantity
+      item.packQuantity || payload.packQuantity
     );
 
-    const [inserted] = await db
-      .insert(inventoryCounts)
-      .values({
-        sessionId: payload.sessionId,
-        itemId: payload.itemId,
-        inputQuantity: payload.inputQuantity.toString(),
-        inputUnit: payload.inputUnit,
-        countedPacks: breakdown.countedPacks,
-        countedLoose: breakdown.countedLoose.toString(),
-        countedQuantity: breakdown.countedQuantity.toString(),
-        locationScanned: payload.locationScanned || null,
-        batchNumber: payload.batchNumber || null,
-        expirationDate: payload.expirationDate ? new Date(payload.expirationDate) : null,
-        countedBy: auth.user.fullName || auth.user.username,
-        inputMethod: payload.inputMethod || 'scanner',
-        isRecount: effectiveIsRecount,
-        recountAuthorizedBy: effectiveIsRecount ? auth.user.fullName || auth.user.username : null,
-      })
-      .returning();
-
-    if (payload.batchNumber || payload.expirationDate) {
-      await db
-        .update(inventoryItems)
-        .set({
-          batchNumber: payload.batchNumber || undefined,
-          expirationDate: payload.expirationDate ? new Date(payload.expirationDate) : undefined,
+    const inserted = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(inventoryCounts)
+        .values({
+          sessionId: payload.sessionId,
+          itemId: item.id,
+          inputQuantity: payload.inputQuantity.toString(),
+          inputUnit: payload.inputUnit,
+          countedPacks: breakdown.countedPacks,
+          countedLoose: breakdown.countedLoose.toString(),
+          countedQuantity: breakdown.countedQuantity.toString(),
+          locationScanned: payload.locationScanned || null,
+          batchNumber: payload.batchNumber || null,
+          expirationDate: payload.expirationDate ? new Date(payload.expirationDate) : null,
+          countedBy: auth.user.fullName || auth.user.username,
+          inputMethod: payload.inputMethod || 'scanner',
+          isRecount: effectiveIsRecount,
+          recountAuthorizedBy: effectiveIsRecount ? auth.user.fullName || auth.user.username : null,
         })
-        .where(eq(inventoryItems.id, payload.itemId));
-    }
+        .returning();
+
+      if (payload.batchNumber || payload.expirationDate) {
+        await tx
+          .update(inventoryItems)
+          .set({
+            batchNumber: payload.batchNumber || undefined,
+            expirationDate: payload.expirationDate ? new Date(payload.expirationDate) : undefined,
+          })
+          .where(
+            and(
+              eq(inventoryItems.id, item.id),
+              eq(inventoryItems.sessionId, payload.sessionId)
+            )
+          );
+      }
+
+      return created;
+    });
 
     return {
       success: true,
@@ -155,14 +179,20 @@ export async function executeAuditorRecount(payload: {
       };
     }
 
-    // Obtener ítem
+    // Obtener ítem verificando pertenencia estricta a la sesión
     const [item] = await db
       .select()
       .from(inventoryItems)
-      .where(eq(inventoryItems.id, payload.itemId));
+      .where(
+        and(
+          eq(inventoryItems.id, payload.itemId),
+          eq(inventoryItems.sessionId, payload.sessionId)
+        )
+      )
+      .limit(1);
 
     if (!item) {
-      return { success: false, error: 'Producto no encontrado' };
+      return { success: false, error: 'Producto no encontrado en esta sesión' };
     }
 
     // Obtener conteos previos para asentar el valor anterior
@@ -172,7 +202,7 @@ export async function executeAuditorRecount(payload: {
       .where(
         and(
           eq(inventoryCounts.sessionId, payload.sessionId),
-          eq(inventoryCounts.itemId, payload.itemId)
+          eq(inventoryCounts.itemId, item.id)
         )
       );
 
@@ -181,36 +211,44 @@ export async function executeAuditorRecount(payload: {
     const safeFactor = Math.max(1, item.packQuantity || 1);
     const newTotalFractions = (payload.newPacks * safeFactor) + payload.newLoose;
 
-    // Insertar conteo formal de reconteo
-    const [insertedRecount] = await db
-      .insert(inventoryCounts)
-      .values({
-        sessionId: payload.sessionId,
-        itemId: payload.itemId,
-        inputQuantity: newTotalFractions.toString(),
-        inputUnit: 'unit',
-        countedPacks: payload.newPacks,
-        countedLoose: payload.newLoose.toString(),
-        countedQuantity: newTotalFractions.toString(),
-        locationScanned: item.location || null,
-        batchNumber: payload.batchNumber || null,
-        expirationDate: payload.expirationDate ? new Date(payload.expirationDate) : null,
-        countedBy: effectiveUser,
-        inputMethod: 'manual',
-        isRecount: true,
-        recountAuthorizedBy: effectiveUser,
-      })
-      .returning();
+    // Insertar conteo formal de reconteo y actualizar bandera/lote dentro de una transacción atómica
+    const insertedRecount = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(inventoryCounts)
+        .values({
+          sessionId: payload.sessionId,
+          itemId: item.id,
+          inputQuantity: newTotalFractions.toString(),
+          inputUnit: 'unit',
+          countedPacks: payload.newPacks,
+          countedLoose: payload.newLoose.toString(),
+          countedQuantity: newTotalFractions.toString(),
+          locationScanned: item.location || null,
+          batchNumber: payload.batchNumber || null,
+          expirationDate: payload.expirationDate ? new Date(payload.expirationDate) : null,
+          countedBy: effectiveUser,
+          inputMethod: 'manual',
+          isRecount: true,
+          recountAuthorizedBy: effectiveUser,
+        })
+        .returning();
 
-    // Desactivar bandera de reconteo pendiente si la tenía y actualizar lote/vencimiento
-    await db
-      .update(inventoryItems)
-      .set({
-        requiresRecount: false,
-        batchNumber: payload.batchNumber || undefined,
-        expirationDate: payload.expirationDate ? new Date(payload.expirationDate) : undefined,
-      })
-      .where(eq(inventoryItems.id, payload.itemId));
+      await tx
+        .update(inventoryItems)
+        .set({
+          requiresRecount: false,
+          batchNumber: payload.batchNumber || undefined,
+          expirationDate: payload.expirationDate ? new Date(payload.expirationDate) : undefined,
+        })
+        .where(
+          and(
+            eq(inventoryItems.id, item.id),
+            eq(inventoryItems.sessionId, payload.sessionId)
+          )
+        );
+
+      return created;
+    });
 
     // ASENTAR EN EL REGISTRO LEGAL DE MODIFICACIONES (TRAZABILIDAD LEGAL)
     await logLegalModification({
@@ -287,10 +325,16 @@ export async function updateItemCostEstimate(payload: {
     const [item] = await db
       .select()
       .from(inventoryItems)
-      .where(eq(inventoryItems.id, payload.itemId));
+      .where(
+        and(
+          eq(inventoryItems.id, payload.itemId),
+          eq(inventoryItems.sessionId, payload.sessionId)
+        )
+      )
+      .limit(1);
 
     if (!item) {
-      return { success: false, error: 'Producto no encontrado' };
+      return { success: false, error: 'Producto no encontrado en esta sesión' };
     }
 
     const newFactor = Math.max(1, payload.packQuantity || item.packQuantity || 1);
@@ -320,7 +364,12 @@ export async function updateItemCostEstimate(payload: {
         packQuantity: newFactor,
         unitCostCalculated: newValues.unitCostCalculated,
       })
-      .where(eq(inventoryItems.id, payload.itemId));
+      .where(
+        and(
+          eq(inventoryItems.id, item.id),
+          eq(inventoryItems.sessionId, payload.sessionId)
+        )
+      );
 
     // Asentar en bitácora legal inmutable
     await logLegalModification({
@@ -381,50 +430,75 @@ export async function recordOperatorNovelty(payload: {
       return { success: false, error: sessionCheck.error };
     }
 
+    if (typeof payload.quantity !== 'number' || Number.isNaN(payload.quantity) || payload.quantity < 0) {
+      return { success: false, error: 'La cantidad de la novedad debe ser un número mayor o igual a 0.' };
+    }
+
     const effectiveRole = auth.user.role;
     const effectiveUser = auth.user.fullName || auth.user.username;
 
     const [item] = await db
       .select()
       .from(inventoryItems)
-      .where(eq(inventoryItems.id, payload.itemId));
+      .where(
+        and(
+          eq(inventoryItems.id, payload.itemId),
+          eq(inventoryItems.sessionId, payload.sessionId)
+        )
+      )
+      .limit(1);
+
+    if (!item) {
+      return { success: false, error: 'El producto no pertenece a esta sesión de inventario.' };
+    }
 
     const storedImageUrl = await persistEvidenceImage(
       payload.imageUrl,
       'novelties',
-      item?.sku || payload.itemId
+      item.sku || payload.itemId
     );
 
-    const [inserted] = await db
-      .insert(inventoryNovelties)
-      .values({
-        sessionId: payload.sessionId,
-        itemId: payload.itemId,
-        noveltyType: payload.noveltyType,
-        quantity: payload.quantity.toString(),
-        batchNumber: payload.batchNumber || null,
-        expirationDate: payload.expirationDate ? new Date(payload.expirationDate) : null,
-        imageUrl: storedImageUrl,
-        notes: payload.notes || null,
-        reportedBy: effectiveUser,
-      })
-      .returning();
+    const inserted = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(inventoryNovelties)
+        .values({
+          sessionId: payload.sessionId,
+          itemId: item.id,
+          noveltyType: payload.noveltyType,
+          quantity: payload.quantity.toString(),
+          batchNumber: payload.batchNumber || null,
+          expirationDate: payload.expirationDate ? new Date(payload.expirationDate) : null,
+          imageUrl: storedImageUrl,
+          notes: payload.notes || null,
+          reportedBy: effectiveUser,
+        })
+        .returning();
 
-    // Si viene imagen, también la guardamos en el ítem si no tenía
-    if (storedImageUrl) {
-      await db
-        .update(inventoryItems)
-        .set({ imageUrl: storedImageUrl })
-        .where(eq(inventoryItems.id, payload.itemId));
-    }
+      const itemPatch: { imageUrl?: string; requiresRecount?: boolean } = {};
+      if (storedImageUrl) {
+        itemPatch.imageUrl = storedImageUrl;
+      }
+      if (payload.noveltyType === 'cruce_mercancia') {
+        itemPatch.requiresRecount = true;
+      }
 
-    // Si el operador solicita revisión de cruce, marcamos el ítem con requiresRecount para alertar a admin y auditor
+      if (Object.keys(itemPatch).length > 0) {
+        await tx
+          .update(inventoryItems)
+          .set(itemPatch)
+          .where(
+            and(
+              eq(inventoryItems.id, item.id),
+              eq(inventoryItems.sessionId, payload.sessionId)
+            )
+          );
+      }
+
+      return created;
+    });
+
+    // Registrar trazabilidad legal según tipo de novedad
     if (payload.noveltyType === 'cruce_mercancia') {
-      await db
-        .update(inventoryItems)
-        .set({ requiresRecount: true })
-        .where(eq(inventoryItems.id, payload.itemId));
-
       await logLegalModification({
         sessionId: payload.sessionId,
         userId: effectiveUser,
@@ -432,8 +506,8 @@ export async function recordOperatorNovelty(payload: {
         actionType: 'cross_check_requested',
         entityType: 'inventory_novelties',
         entityId: inserted.id,
-        itemSku: item?.sku,
-        itemDescription: item?.description,
+        itemSku: item.sku,
+        itemDescription: item.description,
         previousValue: null,
         newValue: {
           noveltyType: payload.noveltyType,
@@ -450,8 +524,8 @@ export async function recordOperatorNovelty(payload: {
         actionType: 'novelty_reported',
         entityType: 'inventory_novelties',
         entityId: inserted.id,
-        itemSku: item?.sku,
-        itemDescription: item?.description,
+        itemSku: item.sku,
+        itemDescription: item.description,
         previousValue: null,
         newValue: {
           noveltyType: payload.noveltyType,

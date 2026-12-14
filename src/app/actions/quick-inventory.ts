@@ -7,7 +7,7 @@ import {
   inventoryCounts,
   inventoryNovelties,
 } from '@/db/schema';
-import { eq, desc, sql } from 'drizzle-orm';
+import { eq, desc, sql, and } from 'drizzle-orm';
 import { logLegalModification } from '@/lib/audit';
 import { requireServerAuth, generatePublicReportToken } from '@/lib/auth';
 import { persistEvidenceImage } from '@/lib/media-storage';
@@ -373,8 +373,9 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
         await tx.insert(inventoryNovelties).values(noveltyRows.slice(i, i + chunkSize));
       }
 
-      // Actualizar ítems originales SOLO si la sesión origen sigue abierta
-      if (canUpdateSourceSession) {
+      // Actualizar ítems originales SOLO si la sesión origen sigue abierta y el ítem pertenece a dicha sesión
+      if (canUpdateSourceSession && payload.sourceSessionId) {
+        const sourceSessionId = payload.sourceSessionId;
         for (const p of prepared) {
           if (
             p.itemInput.originalItemId &&
@@ -391,7 +392,12 @@ export async function submitQuickInventoryAudit(payload: QuickInventoryPayload) 
                 expirationDate: p.expDate || undefined,
                 imageUrl: p.resolvedImageUrl || undefined,
               })
-              .where(eq(inventoryItems.id, p.itemInput.originalItemId));
+              .where(
+                and(
+                  eq(inventoryItems.id, p.itemInput.originalItemId),
+                  eq(inventoryItems.sessionId, sourceSessionId)
+                )
+              );
           }
         }
       }

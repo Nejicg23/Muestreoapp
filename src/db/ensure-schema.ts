@@ -93,7 +93,20 @@ async function runSchemaMigrations(): Promise<void> {
     ON inventory_discrepancies (status);
   `);
 
-  // 3. Asegurar que audit_modifications.session_id use ON DELETE SET NULL (preservar bitácora legal)
+  // 3b. Columna token_version en app_users para revocar sesiones al cambiar contraseña o desactivar cuenta
+  await db.execute(sql`
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'app_users'
+      ) THEN
+        ALTER TABLE app_users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1;
+      END IF;
+    END $$;
+  `);
+
+  // 4. Asegurar que audit_modifications.session_id use ON DELETE SET NULL (preservar bitácora legal)
   await db.execute(sql`
     DO $$
     DECLARE

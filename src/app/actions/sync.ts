@@ -8,7 +8,7 @@ import {
   inventoryNovelties,
   auditSearchLogs,
 } from '@/db/schema';
-import { eq, desc, sql } from 'drizzle-orm';
+import { eq, desc, sql, and, ne } from 'drizzle-orm';
 import crypto from 'crypto';
 import { requireServerAuth } from '@/lib/auth';
 import { loadSessionDetailsInternal } from '@/lib/session-data';
@@ -300,31 +300,48 @@ export async function syncOfflineBatch(payload: {
     const canRecount = user.role === 'admin' || user.role === 'auditor';
     const chunkSize = 100;
 
-    // Inserción transaccional por lotes con idempotencia garantizada por client_uuid
+    // Inserción transaccional por lotes con validación de pertenencia a la sesión e idempotencia por client_uuid
     const { syncedCountsCount, syncedNoveltiesCount } = await db.transaction(async (tx) => {
       let countsInserted = 0;
       let noveltiesInserted = 0;
 
+      const sessionItems = await tx
+        .select({ id: inventoryItems.id })
+        .from(inventoryItems)
+        .where(eq(inventoryItems.sessionId, payload.sessionId));
+      const validItemIds = new Set(sessionItems.map((row) => row.id));
+
       if (payload.counts && payload.counts.length > 0) {
-        const countRows = payload.counts.map((c) => {
-          const isRecountAllowed = Boolean(c.isRecount) && canRecount;
-          return {
-            sessionId: payload.sessionId,
-            itemId: c.itemId,
-            inputQuantity: c.inputQuantity.toString(),
-            inputUnit: c.inputUnit,
-            countedPacks: c.countedPacks,
-            countedLoose: c.countedLoose.toString(),
-            countedQuantity: c.countedQuantity.toString(),
-            locationScanned: c.locationScanned || null,
-            countedBy: effectiveUser,
-            inputMethod: c.inputMethod || 'scanner',
-            isRecount: isRecountAllowed,
-            recountAuthorizedBy: isRecountAllowed ? effectiveUser : null,
-            clientUuid: c.clientUuid ? c.clientUuid.trim().slice(0, 64) : null,
-            countedAt: new Date(c.countedAt || Date.now()),
-          };
-        });
+        const countRows = payload.counts
+          .filter(
+            (c) =>
+              validItemIds.has(c.itemId) &&
+              typeof c.inputQuantity === 'number' &&
+              !Number.isNaN(c.inputQuantity) &&
+              c.inputQuantity >= 0 &&
+              typeof c.countedQuantity === 'number' &&
+              !Number.isNaN(c.countedQuantity) &&
+              c.countedQuantity >= 0
+          )
+          .map((c) => {
+            const isRecountAllowed = Boolean(c.isRecount) && canRecount;
+            return {
+              sessionId: payload.sessionId,
+              itemId: c.itemId,
+              inputQuantity: c.inputQuantity.toString(),
+              inputUnit: c.inputUnit,
+              countedPacks: Math.max(0, Math.floor(Number(c.countedPacks) || 0)),
+              countedLoose: Math.max(0, Number(c.countedLoose) || 0).toString(),
+              countedQuantity: c.countedQuantity.toString(),
+              locationScanned: c.locationScanned || null,
+              countedBy: effectiveUser,
+              inputMethod: c.inputMethod || 'scanner',
+              isRecount: isRecountAllowed,
+              recountAuthorizedBy: isRecountAllowed ? effectiveUser : null,
+              clientUuid: c.clientUuid ? c.clientUuid.trim().slice(0, 64) : null,
+              countedAt: new Date(c.countedAt || Date.now()),
+            };
+          });
 
         for (let i = 0; i < countRows.length; i += chunkSize) {
           const inserted = await tx
@@ -337,18 +354,26 @@ export async function syncOfflineBatch(payload: {
       }
 
       if (payload.novelties && payload.novelties.length > 0) {
-        const noveltyRows = payload.novelties.map((n) => ({
-          sessionId: payload.sessionId,
-          itemId: n.itemId,
-          noveltyType: n.noveltyType,
-          quantity: n.quantity.toString(),
-          batchNumber: n.batchNumber || null,
-          expirationDate: n.expirationDate ? new Date(n.expirationDate) : null,
-          notes: n.notes || null,
-          reportedBy: effectiveUser,
-          clientUuid: n.clientUuid ? n.clientUuid.trim().slice(0, 64) : null,
-          createdAt: new Date(n.createdAt || Date.now()),
-        }));
+        const noveltyRows = payload.novelties
+          .filter(
+            (n) =>
+              validItemIds.has(n.itemId) &&
+              typeof n.quantity === 'number' &&
+              !Number.isNaN(n.quantity) &&
+              n.quantity >= 0
+          )
+          .map((n) => ({
+            sessionId: payload.sessionId,
+            itemId: n.itemId,
+            noveltyType: n.noveltyType,
+            quantity: n.quantity.toString(),
+            batchNumber: n.batchNumber || null,
+            expirationDate: n.expirationDate ? new Date(n.expirationDate) : null,
+            notes: n.notes || null,
+            reportedBy: effectiveUser,
+            clientUuid: n.clientUuid ? n.clientUuid.trim().slice(0, 64) : null,
+            createdAt: new Date(n.createdAt || Date.now()),
+          }));
 
         for (let i = 0; i < noveltyRows.length; i += chunkSize) {
           const inserted = await tx
@@ -469,8 +494,12 @@ export async function closeInventorySession(sessionId: string, _closedBy?: strin
         closedAt,
         closedHash,
       })
-      .where(eq(inventorySessions.id, sessionId))
+      .where(and(eq(inventorySessions.id, sessionId), ne(inventorySessions.status, 'closed')))
       .returning();
+
+    if (!updated) {
+      return { success: false, error: 'Esta sesión de inventario ya fue cerrada y sellada concurrentemente.' };
+    }
 
     await logLegalModification({
       sessionId,

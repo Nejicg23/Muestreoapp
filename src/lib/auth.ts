@@ -38,14 +38,33 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutos de bloqueo
 
-// Rate-limiter en memoria complementario para intentos con usuarios inexistentes
-const unknownUserAttempts = new Map<string, { count: number; lockedUntil: number }>();
+// Rate-limiter en memoria complementario para intentos con usuarios inexistentes (acotado para evitar fuga de memoria)
+const MAX_UNKNOWN_USER_ENTRIES = 500;
+const unknownUserAttempts = new Map<string, { count: number; lockedUntil: number; updatedAt: number }>();
+
+function pruneUnknownUserAttempts(now: number) {
+  if (unknownUserAttempts.size < MAX_UNKNOWN_USER_ENTRIES) return;
+  for (const [key, entry] of unknownUserAttempts.entries()) {
+    if (
+      (entry.lockedUntil > 0 && entry.lockedUntil <= now) ||
+      now - entry.updatedAt > LOCKOUT_DURATION_MS
+    ) {
+      unknownUserAttempts.delete(key);
+    }
+  }
+  while (unknownUserAttempts.size >= MAX_UNKNOWN_USER_ENTRIES) {
+    const oldestKey = unknownUserAttempts.keys().next().value;
+    if (!oldestKey) break;
+    unknownUserAttempts.delete(oldestKey);
+  }
+}
 
 export interface UserSession {
   id: string;
   username: string;
   fullName: string;
   role: 'admin' | 'auditor' | 'operator';
+  tv?: number;
   createdAt?: string;
   iat?: number;
   exp?: number;
@@ -133,6 +152,7 @@ export async function ensureUsersTableInitialized() {
         salt VARCHAR(64) NOT NULL,
         role VARCHAR(30) NOT NULL DEFAULT 'operator',
         is_active BOOLEAN NOT NULL DEFAULT true,
+        token_version INTEGER NOT NULL DEFAULT 1,
         failed_attempts INTEGER NOT NULL DEFAULT 0,
         locked_until TIMESTAMPTZ,
         last_login TIMESTAMPTZ,
@@ -140,12 +160,15 @@ export async function ensureUsersTableInitialized() {
       );
     `);
 
-    // Asegurar columnas de bloqueo en tablas ya existentes
+    // Asegurar columnas de bloqueo y revocación en tablas ya existentes
     await db.execute(sql`
       ALTER TABLE app_users ADD COLUMN IF NOT EXISTS failed_attempts INTEGER NOT NULL DEFAULT 0;
     `);
     await db.execute(sql`
       ALTER TABLE app_users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
+    `);
+    await db.execute(sql`
+      ALTER TABLE app_users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1;
     `);
 
     // Comprobar si ya existen usuarios; solo sembrar usuarios demo fuera de producción o si ALLOW_DEFAULT_SEED=true
@@ -209,7 +232,7 @@ export async function getCurrentUser(): Promise<UserSession | null> {
     const session = verifySessionToken(token);
     if (!session) return null;
 
-    // Revalidar en BD que el usuario siga activo y obtener su rol/nombre vigente
+    // Revalidar en BD que el usuario siga activo, su versión de token coincida y obtener su rol/nombre vigente
     const [dbUser] = await db
       .select({
         id: appUsers.id,
@@ -217,6 +240,7 @@ export async function getCurrentUser(): Promise<UserSession | null> {
         fullName: appUsers.fullName,
         role: appUsers.role,
         isActive: appUsers.isActive,
+        tokenVersion: appUsers.tokenVersion,
       })
       .from(appUsers)
       .where(eq(appUsers.id, session.id))
@@ -226,11 +250,18 @@ export async function getCurrentUser(): Promise<UserSession | null> {
       return null;
     }
 
+    const expectedTv = dbUser.tokenVersion ?? 1;
+    const tokenTv = typeof session.tv === 'number' ? session.tv : 1;
+    if (tokenTv !== expectedTv) {
+      return null;
+    }
+
     return {
       id: dbUser.id,
       username: dbUser.username,
       fullName: dbUser.fullName,
       role: dbUser.role as 'admin' | 'auditor' | 'operator',
+      tv: expectedTv,
       iat: session.iat,
       exp: session.exp,
     };
@@ -297,21 +328,28 @@ export async function loginUser(username: string, pass: string) {
     .where(eq(appUsers.username, cleanUser));
 
   if (!user) {
-    const currentCount = (memRecord?.count || 0) + 1;
+    pruneUnknownUserAttempts(now);
+    const prevCount =
+      memRecord && memRecord.lockedUntil > 0 && memRecord.lockedUntil <= now
+        ? 0
+        : memRecord?.count || 0;
+    const currentCount = prevCount + 1;
     if (currentCount >= MAX_FAILED_ATTEMPTS) {
       unknownUserAttempts.set(cleanUser, {
         count: currentCount,
         lockedUntil: now + LOCKOUT_DURATION_MS,
+        updatedAt: now,
       });
       return {
         success: false,
-        error: `Demasiados intentos fallidos (${MAX_FAILED_ATTEMPTS}/${MAX_FAILED_ATTEMPTS}). Acceso bloqueado por 15 minutos.`,
+        error: `🔒 Acceso bloqueado temporalmente por seguridad tras ${MAX_FAILED_ATTEMPTS} intentos fallidos. Espera 15 min o contacta al Administrador.`,
       };
     }
-    unknownUserAttempts.set(cleanUser, { count: currentCount, lockedUntil: 0 });
+    unknownUserAttempts.set(cleanUser, { count: currentCount, lockedUntil: 0, updatedAt: now });
+    const remaining = MAX_FAILED_ATTEMPTS - currentCount;
     return {
       success: false,
-      error: `Credenciales inválidas. Intento ${currentCount} de ${MAX_FAILED_ATTEMPTS}.`,
+      error: `Credenciales inválidas. Te ${remaining === 1 ? 'queda 1 intento' : `quedan ${remaining} intentos`} antes del bloqueo automático.`,
     };
   }
 
@@ -323,14 +361,14 @@ export async function loginUser(username: string, pass: string) {
     );
     return {
       success: false,
-      error: `🔒 Cuenta bloqueada por seguridad tras ${MAX_FAILED_ATTEMPTS} intentos fallidos. Espera ${remainingMin} min o solicita desbloqueo al Administrador.`,
+      error: `🔒 Acceso bloqueado temporalmente por seguridad tras ${MAX_FAILED_ATTEMPTS} intentos fallidos. Espera ${remainingMin} min o contacta al Administrador.`,
     };
   }
 
   if (!user.isActive) {
     return {
       success: false,
-      error: 'Esta cuenta de usuario ha sido desactivada por el administrador.',
+      error: 'Credenciales inválidas o cuenta no disponible. Contacta al Administrador.',
     };
   }
 
@@ -355,7 +393,7 @@ export async function loginUser(username: string, pass: string) {
 
       return {
         success: false,
-        error: `🔒 Has superado los ${MAX_FAILED_ATTEMPTS} intentos permitidos. La cuenta @${user.username} ha sido bloqueada por 15 minutos por seguridad.`,
+        error: `🔒 Acceso bloqueado temporalmente por seguridad tras ${MAX_FAILED_ATTEMPTS} intentos fallidos. Espera 15 min o contacta al Administrador.`,
       };
     } else {
       await db
@@ -369,7 +407,7 @@ export async function loginUser(username: string, pass: string) {
       const remaining = MAX_FAILED_ATTEMPTS - newAttempts;
       return {
         success: false,
-        error: `Contraseña incorrecta. Te ${remaining === 1 ? 'queda 1 intento' : `quedan ${remaining} intentos`} antes del bloqueo automático.`,
+        error: `Credenciales inválidas. Te ${remaining === 1 ? 'queda 1 intento' : `quedan ${remaining} intentos`} antes del bloqueo automático.`,
       };
     }
   }
@@ -390,6 +428,7 @@ export async function loginUser(username: string, pass: string) {
     username: user.username,
     fullName: user.fullName,
     role: user.role as 'admin' | 'auditor' | 'operator',
+    tv: user.tokenVersion ?? 1,
   };
 
   const token = signSessionPayload(sessionData);
@@ -509,6 +548,7 @@ export async function toggleUserActive(userId: string): Promise<ToggleUserResult
     .update(appUsers)
     .set({
       isActive: newStatus,
+      tokenVersion: newStatus ? user.tokenVersion : (user.tokenVersion ?? 1) + 1,
       failedAttempts: 0,
       lockedUntil: null,
     })
@@ -517,7 +557,7 @@ export async function toggleUserActive(userId: string): Promise<ToggleUserResult
   return { success: true, isActive: newStatus };
 }
 
-// Cambiar contraseña y desbloquear cuenta desde el Panel de Administrador
+// Cambiar contraseña y desbloquear cuenta desde el Panel de Administrador (revoca sesiones activas)
 export async function updateUserPassword(
   userId: string,
   newPassword: string
@@ -548,6 +588,7 @@ export async function updateUserPassword(
     .set({
       passwordHash,
       salt,
+      tokenVersion: (user.tokenVersion ?? 1) + 1,
       failedAttempts: 0,
       lockedUntil: null,
     })

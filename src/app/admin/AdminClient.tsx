@@ -367,7 +367,15 @@ export default function AdminClient({ initialData }: { initialData: AdminData })
             <Server className="w-4 h-4 text-emerald-400 shrink-0" />
             <span className="truncate">Diagnóstico</span>
           </Link>
-          <form action={logoutAction} className="w-full sm:w-auto">
+          <form
+            action={logoutAction}
+            onSubmit={() => {
+              if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+                navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_CACHES' });
+              }
+            }}
+            className="w-full sm:w-auto"
+          >
             <button
               type="submit"
               className="w-full px-3.5 py-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer"

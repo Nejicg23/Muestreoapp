@@ -88,17 +88,20 @@ async function verifyPublicShareInMiddleware(
   return timingSafeEqualStrings(key, expected);
 }
 
+const STATIC_FILE_RE =
+  /\.(?:svg|png|jpe?g|webp|gif|ico|css|js|map|woff2?|ttf|eot|webmanifest)$/i;
+
 export async function proxy(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
 
-  // Archivos estáticos y recursos PWA públicos
+  // Archivos estáticos y recursos PWA públicos (lista blanca estricta de extensiones)
   if (
     pathname.startsWith('/_next') ||
     pathname.startsWith('/icons/') ||
     pathname === '/manifest.webmanifest' ||
     pathname === '/sw.js' ||
-    pathname.startsWith('/favicon.ico') ||
-    pathname.includes('.')
+    pathname === '/favicon.ico' ||
+    STATIC_FILE_RE.test(pathname)
   ) {
     return NextResponse.next();
   }
@@ -152,8 +155,12 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(new URL('/', request.url));
   }
 
-  // Bandeja de Discrepancias solo para Administradores y Auditores
-  if (pathname.startsWith('/discrepancias') && session.role !== 'admin' && session.role !== 'auditor') {
+  // Bandeja de Discrepancias y Diagnóstico de Servidores solo para Administradores y Auditores
+  if (
+    (pathname.startsWith('/discrepancias') || pathname.startsWith('/servidores')) &&
+    session.role !== 'admin' &&
+    session.role !== 'auditor'
+  ) {
     return NextResponse.redirect(new URL('/', request.url));
   }
 

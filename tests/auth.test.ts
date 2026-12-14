@@ -23,12 +23,13 @@ describe('auth cryptographic helpers', () => {
     process.env = { ...originalEnv };
   });
 
-  it('firma y verifica tokens de sesión con expiración y soporte UTF-8', () => {
+  it('firma y verifica tokens de sesión con expiración, tokenVersion y soporte UTF-8', () => {
     const token = signSessionPayload({
       id: 'user-1',
       username: 'operador',
       fullName: 'José Núñez Físico',
       role: 'operator',
+      tv: 3,
     });
 
     const verified = verifySessionToken(token);
@@ -37,6 +38,7 @@ describe('auth cryptographic helpers', () => {
     assert.equal(verified.username, 'operador');
     assert.equal(verified.fullName, 'José Núñez Físico');
     assert.equal(verified.role, 'operator');
+    assert.equal(verified.tv, 3);
     assert.equal(typeof verified.iat, 'number');
     assert.equal(typeof verified.exp, 'number');
     assert.ok(verified.exp! > Math.floor(Date.now() / 1000));

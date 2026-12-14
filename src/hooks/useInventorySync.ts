@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   offlineDb,
   LocalItem,
@@ -14,6 +14,7 @@ export function useInventorySync(sessionId: string) {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [isSyncing, setIsSyncing] = useState(false);
+  const isSyncingRef = useRef(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [lastSyncResult, setLastSyncResult] = useState<{
     time: string;
@@ -46,7 +47,8 @@ export function useInventorySync(sessionId: string) {
 
   // Sincronizar todos los datos pendientes hacia el servidor PostgreSQL
   const triggerSync = useCallback(async () => {
-    if (!offlineDb || isSyncing || !navigator.onLine) return;
+    if (!offlineDb || isSyncingRef.current || !navigator.onLine) return;
+    isSyncingRef.current = true;
     setIsSyncing(true);
 
     try {
@@ -63,8 +65,6 @@ export function useInventorySync(sessionId: string) {
         .toArray();
 
       if (unSyncedCounts.length === 0 && unSyncedNovelties.length === 0) {
-        setIsSyncing(false);
-        await refreshPendingStatus();
         return;
       }
 
@@ -135,10 +135,11 @@ export function useInventorySync(sessionId: string) {
         error: err instanceof Error ? err.message : 'Error de red',
       });
     } finally {
+      isSyncingRef.current = false;
       setIsSyncing(false);
       await refreshPendingStatus();
     }
-  }, [sessionId, isSyncing, refreshPendingStatus]);
+  }, [sessionId, refreshPendingStatus]);
 
   // Inicializar listeners de red
   useEffect(() => {

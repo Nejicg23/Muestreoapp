@@ -15,7 +15,7 @@ export interface ImportItemInput {
   boxCost?: number;
   unitCostCalculated?: number;
   location?: string;
-  rawMetadata?: any;
+  rawMetadata?: Record<string, unknown>;
 }
 
 export async function importInventoryItems(payload: {
@@ -60,15 +60,30 @@ export async function importInventoryItems(payload: {
         throw new Error('No se especificó la sesión de inventario.');
       }
 
+      if (!payload.createNewSession && payload.sessionId) {
+        const [existingSession] = await tx
+          .select({ id: inventorySessions.id, status: inventorySessions.status })
+          .from(inventorySessions)
+          .where(eq(inventorySessions.id, resolvedSessionId))
+          .limit(1);
+
+        if (!existingSession) {
+          throw new Error('La sesión de inventario destino no existe.');
+        }
+        if (existingSession.status === 'closed') {
+          throw new Error('No se pueden importar artículos a una sesión cerrada y sellada.');
+        }
+      }
+
       const itemsToInsert = payload.items.map((item) => {
         const safeFactor = Math.max(1, item.packQuantity || 1);
-        const boxCostNum = Number(item.boxCost) || 0;
+        const boxCostNum = Math.max(0, Number(item.boxCost) || 0);
         const fractionCost =
           item.unitCostCalculated !== undefined && item.unitCostCalculated > 0
             ? item.unitCostCalculated
             : boxCostNum > 0
             ? boxCostNum / safeFactor
-            : 1.0;
+            : 0;
 
         const internalCode = item.internalCode?.trim() || item.sku.trim();
         const barcodeVal = item.barcode?.trim() || internalCode;
@@ -112,8 +127,11 @@ export async function importInventoryItems(payload: {
       sessionId: targetSessionId,
       insertedCount,
     };
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error al importar artículos en lote:', error);
-    return { success: false, error: error.message || 'Error al guardar artículos' };
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : 'Error al guardar artículos',
+    };
   }
 }

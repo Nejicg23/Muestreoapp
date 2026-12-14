@@ -21,8 +21,10 @@ export default function BottomNav({ initialRole = null }: { initialRole?: UserRo
   const [clientRole, setClientRole] = useState<UserRole | undefined>(undefined);
   const role = clientRole !== undefined ? clientRole : initialRole;
 
+  // Solo consultar al servidor si el layout aún no tenía el rol (ej. justo tras navegar desde /login)
   useEffect(() => {
     if (pathname === "/login" || pathname?.startsWith("/compartir")) return;
+    if (initialRole !== null || clientRole !== undefined) return;
     let cancelled = false;
     checkCurrentUser()
       .then((user) => {
@@ -34,7 +36,7 @@ export default function BottomNav({ initialRole = null }: { initialRole?: UserRo
     return () => {
       cancelled = true;
     };
-  }, [pathname]);
+  }, [pathname, initialRole, clientRole]);
 
   // No mostrar navegación en login ni en reportes públicos compartidos
   if (pathname === "/login" || pathname?.startsWith("/compartir")) {

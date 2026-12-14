@@ -64,7 +64,21 @@ export async function createNewUserAction(payload: {
   if (!current || current.role !== 'admin') {
     return { success: false, error: 'Acceso no autorizado. Se requieren permisos de administrador.' };
   }
-  return await createNewUser(payload);
+  const res = await createNewUser(payload);
+  if (res.success) {
+    await logLegalModification({
+      userId: `${current.fullName} (@${current.username})`,
+      userRole: current.role,
+      actionType: 'security_user_created',
+      entityType: 'system',
+      entityId: res.user.id,
+      itemSku: `@${res.user.username}`,
+      itemDescription: `Alta de usuario @${res.user.username} (${res.user.role})`,
+      newValue: { username: res.user.username, fullName: res.user.fullName, role: res.user.role },
+      reason: 'Creación de cuenta de usuario desde Panel de Administración',
+    });
+  }
+  return res;
 }
 
 export async function toggleUserStatusAction(userId: string): Promise<{ success: true; isActive: boolean } | { success: false; error: string }> {
@@ -72,7 +86,24 @@ export async function toggleUserStatusAction(userId: string): Promise<{ success:
   if (!current || current.role !== 'admin') {
     return { success: false, error: 'Acceso no autorizado. Se requieren permisos de administrador.' };
   }
-  return await toggleUserActive(userId);
+  if (current.id === userId) {
+    return { success: false, error: 'No puedes desactivar tu propia cuenta de administrador activa.' };
+  }
+  const res = await toggleUserActive(userId);
+  if (res.success) {
+    await logLegalModification({
+      userId: `${current.fullName} (@${current.username})`,
+      userRole: current.role,
+      actionType: 'security_user_status_changed',
+      entityType: 'system',
+      entityId: userId,
+      newValue: { isActive: res.isActive },
+      reason: res.isActive
+        ? 'Reactivación de cuenta desde Panel de Administración'
+        : 'Desactivación de cuenta y revocación de sesiones desde Panel de Administración',
+    });
+  }
+  return res;
 }
 
 export async function changeUserPasswordAction(

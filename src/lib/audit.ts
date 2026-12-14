@@ -64,6 +64,8 @@ export interface LegalModificationPayload {
     | 'onboarding_database_initialization'
     | 'security_password_changed'
     | 'security_account_unlocked'
+    | 'security_user_created'
+    | 'security_user_status_changed'
     | 'discrepancy_approved'
     | 'discrepancy_rejected'
     | 'master_catalog_imported'

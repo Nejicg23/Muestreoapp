@@ -77,10 +77,20 @@ function sanitizeDatabaseUrl(rawUrl?: string): string {
 
 const connectionString = sanitizeDatabaseUrl(process.env.DATABASE_URL);
 
-// Desactiva prefetch para compatibilidad total con pooling serverless / Supabase Transaction pooler
-const client = postgres(connectionString, {
-  prepare: false,
-  ssl: 'require',
-});
+// Singleton en globalThis para evitar agotar el pool de conexiones durante HMR en desarrollo
+const globalForDb = globalThis as unknown as {
+  __stocksyncPgClient?: ReturnType<typeof postgres>;
+};
+
+const client =
+  globalForDb.__stocksyncPgClient ??
+  postgres(connectionString, {
+    prepare: false,
+    ssl: process.env.DATABASE_SSL === 'disable' ? false : 'require',
+  });
+
+if (process.env.NODE_ENV !== 'production') {
+  globalForDb.__stocksyncPgClient = client;
+}
 
 export const db = drizzle(client, { schema });
