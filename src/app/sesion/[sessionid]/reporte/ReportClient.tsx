@@ -2329,15 +2329,15 @@ export default function ReportClient({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-start">
+          <div className="a6-print-wrapper grid grid-cols-1 md:grid-cols-2 gap-8 items-start print:block print:space-y-0">
             {/* ------------------------------------------------------------- */}
             {/* HOJA 1 (A6): TICKET / FACTURA DE PRODUCTOS FALTANTES           */}
             {/* ------------------------------------------------------------- */}
-            <div className="bg-white text-slate-900 border-2 border-slate-300 rounded-3xl p-6 shadow-2xl space-y-4 max-w-sm mx-auto w-full font-sans text-xs">
+            <div className="a6-sheet bg-white text-slate-900 border-2 border-slate-300 rounded-3xl p-6 shadow-2xl space-y-4 max-w-sm mx-auto w-full font-sans text-xs print:max-w-none print:border-0 print:rounded-none print:shadow-none print:p-1 print:space-y-2.5">
               {/* Encabezado Hoja 1 */}
-              <div className="border-b-2 border-dashed border-slate-400 pb-3 text-center space-y-1">
+              <div className="a6-keep-together border-b-2 border-dashed border-slate-400 pb-3 text-center space-y-1">
                 <span className="text-[10px] font-bold tracking-widest uppercase text-rose-700 bg-rose-100 px-2.5 py-0.5 rounded-full inline-block">
-                  HOJA 1 DE 2 • FORMATO A6
+                  SECCIÓN 1 DE 2 • FORMATO A6
                 </span>
                 <h2 className="text-base font-semibold uppercase tracking-tight text-slate-900">
                   ACTA DE AJUSTE: FALTANTES
@@ -2357,7 +2357,7 @@ export default function ReportClient({
               {/* Listado de Productos Faltantes */}
               <div className="space-y-2">
                 <div className="flex justify-between text-[10px] font-bold uppercase text-slate-700 border-b border-slate-200 pb-1">
-                  <span>Ítem / Faltante</span>
+                  <span>Ítem / Faltante ({shortageItems.length})</span>
                   <span className="text-right">Pérdida ($)</span>
                 </div>
 
@@ -2366,7 +2366,7 @@ export default function ReportClient({
                     ¡Excelente! No se registraron productos faltantes en esta auditoría.
                   </div>
                 ) : (
-                  <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                  <div className="a6-items-list space-y-2.5 max-h-72 overflow-y-auto pr-1 print:max-h-none print:overflow-visible print:pr-0 print:space-y-1.5">
                     {shortageItems.map((item, idx) => {
                       const diffBreakdown = formatStockBreakdown(Math.abs(item.difference), item.packQuantity);
                       const lossUSD = Math.abs(item.costImpact);
@@ -2374,10 +2374,10 @@ export default function ReportClient({
                       return (
                         <div
                           key={`shortage-${item.id}-${idx}`}
-                          className="border-b border-slate-100 pb-2 text-[11px] space-y-0.5"
+                          className="a6-item-row break-inside-avoid border-b border-slate-100 pb-2 text-[11px] space-y-0.5 print:pb-1.5"
                         >
                           <div className="flex justify-between items-start gap-1 font-bold">
-                            <span className="text-slate-900 truncate">
+                            <span className="text-slate-900 truncate print:whitespace-normal print:overflow-visible">
                               {idx + 1}. {item.description}
                             </span>
                             <span className="text-rose-600 font-mono shrink-0">
@@ -2405,7 +2405,7 @@ export default function ReportClient({
               </div>
 
               {/* Totalizador de Pérdida Faltante */}
-              <div className="border-t-2 border-dashed border-slate-400 pt-3 space-y-1">
+              <div className="a6-keep-together break-inside-avoid border-t-2 border-dashed border-slate-400 pt-3 space-y-1">
                 <div className="flex justify-between text-xs text-slate-600">
                   <span>Ítems con Faltante:</span>
                   <span className="font-mono font-bold">{shortageItems.length}</span>
@@ -2417,7 +2417,7 @@ export default function ReportClient({
               </div>
 
               {/* Firmas Hoja 1 */}
-              <div className="pt-4 grid grid-cols-2 gap-4 text-center text-[9px] border-t border-slate-200">
+              <div className="a6-keep-together break-inside-avoid pt-4 grid grid-cols-2 gap-4 text-center text-[9px] border-t border-slate-200">
                 <div>
                   <div className="border-b border-slate-400 h-8 mb-1"></div>
                   <strong>Firma Auditor</strong>
@@ -2432,7 +2432,7 @@ export default function ReportClient({
 
               {/* Link Interactivo en Hoja 1 A6 */}
               {publicShareUrl && (
-                <div className="pt-3 border-t border-dashed border-slate-300 flex items-center justify-between gap-2 text-left">
+                <div className="a6-keep-together break-inside-avoid pt-3 border-t border-dashed border-slate-300 flex items-center justify-between gap-2 text-left">
                   <div className="space-y-0.5 min-w-0">
                     <span className="text-[8px] font-bold uppercase text-cyan-800 block">
                       🔗 Informe Detallado en Línea:
@@ -2458,11 +2458,11 @@ export default function ReportClient({
             {/* ------------------------------------------------------------- */}
             {/* HOJA 2 (A6): TICKET / FACTURA DE PRODUCTOS SOBRANTES          */}
             {/* ------------------------------------------------------------- */}
-            <div className="page-break-a6 bg-white text-slate-900 border-2 border-slate-300 rounded-3xl p-6 shadow-2xl space-y-4 max-w-sm mx-auto w-full font-sans text-xs">
+            <div className="a6-sheet page-break-a6 bg-white text-slate-900 border-2 border-slate-300 rounded-3xl p-6 shadow-2xl space-y-4 max-w-sm mx-auto w-full font-sans text-xs print:max-w-none print:border-0 print:rounded-none print:shadow-none print:p-1 print:space-y-2.5">
               {/* Encabezado Hoja 2 */}
-              <div className="border-b-2 border-dashed border-slate-400 pb-3 text-center space-y-1">
+              <div className="a6-keep-together border-b-2 border-dashed border-slate-400 pb-3 text-center space-y-1">
                 <span className="text-[10px] font-bold tracking-widest uppercase text-emerald-700 bg-emerald-100 px-2.5 py-0.5 rounded-full inline-block">
-                  HOJA 2 DE 2 • FORMATO A6
+                  SECCIÓN 2 DE 2 • FORMATO A6
                 </span>
                 <h2 className="text-base font-semibold uppercase tracking-tight text-slate-900">
                   ACTA DE AJUSTE: SOBRANTES
@@ -2482,7 +2482,7 @@ export default function ReportClient({
               {/* Listado de Productos Sobrantes */}
               <div className="space-y-2">
                 <div className="flex justify-between text-[10px] font-bold uppercase text-slate-700 border-b border-slate-200 pb-1">
-                  <span>Ítem / Sobrante</span>
+                  <span>Ítem / Sobrante ({surplusItems.length})</span>
                   <span className="text-right">Excedente ($)</span>
                 </div>
 
@@ -2491,7 +2491,7 @@ export default function ReportClient({
                     No se registraron productos sobrantes en esta auditoría.
                   </div>
                 ) : (
-                  <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                  <div className="a6-items-list space-y-2.5 max-h-72 overflow-y-auto pr-1 print:max-h-none print:overflow-visible print:pr-0 print:space-y-1.5">
                     {surplusItems.map((item, idx) => {
                       const diffBreakdown = formatStockBreakdown(item.difference, item.packQuantity);
                       const surplusUSD = item.costImpact;
@@ -2499,10 +2499,10 @@ export default function ReportClient({
                       return (
                         <div
                           key={`surplus-${item.id}-${idx}`}
-                          className="border-b border-slate-100 pb-2 text-[11px] space-y-0.5"
+                          className="a6-item-row break-inside-avoid border-b border-slate-100 pb-2 text-[11px] space-y-0.5 print:pb-1.5"
                         >
                           <div className="flex justify-between items-start gap-1 font-bold">
-                            <span className="text-slate-900 truncate">
+                            <span className="text-slate-900 truncate print:whitespace-normal print:overflow-visible">
                               {idx + 1}. {item.description}
                             </span>
                             <span className="text-emerald-600 font-mono shrink-0">
@@ -2530,7 +2530,7 @@ export default function ReportClient({
               </div>
 
               {/* Totalizador de Excedente Sobrante */}
-              <div className="border-t-2 border-dashed border-slate-400 pt-3 space-y-1">
+              <div className="a6-keep-together break-inside-avoid border-t-2 border-dashed border-slate-400 pt-3 space-y-1">
                 <div className="flex justify-between text-xs text-slate-600">
                   <span>Ítems con Sobrante:</span>
                   <span className="font-mono font-bold">{surplusItems.length}</span>
@@ -2542,7 +2542,7 @@ export default function ReportClient({
               </div>
 
               {/* Firmas Hoja 2 */}
-              <div className="pt-4 grid grid-cols-2 gap-4 text-center text-[9px] border-t border-slate-200">
+              <div className="a6-keep-together break-inside-avoid pt-4 grid grid-cols-2 gap-4 text-center text-[9px] border-t border-slate-200">
                 <div>
                   <div className="border-b border-slate-400 h-8 mb-1"></div>
                   <strong>Firma Auditor</strong>
@@ -2557,7 +2557,7 @@ export default function ReportClient({
 
               {/* Link Interactivo en Hoja 2 A6 */}
               {publicShareUrl && (
-                <div className="pt-3 border-t border-dashed border-slate-300 flex items-center justify-between gap-2 text-left">
+                <div className="a6-keep-together break-inside-avoid pt-3 border-t border-dashed border-slate-300 flex items-center justify-between gap-2 text-left">
                   <div className="space-y-0.5 min-w-0">
                     <span className="text-[8px] font-bold uppercase text-emerald-800 block">
                       🔗 Informe Detallado en Línea:
