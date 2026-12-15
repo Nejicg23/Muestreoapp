@@ -120,8 +120,15 @@ export async function proxy(request: NextRequest) {
   const token = request.cookies.get(COOKIE_NAME)?.value;
   const session = token ? await verifyTokenInMiddleware(token) : null;
 
-  // Login: redirigir si ya está autenticado
+  // Login: si viene de sesión revocada/expirada en BD, limpiar cookie para evitar bucles de redirección
   if (pathname.startsWith('/login')) {
+    if (searchParams.get('expired') === '1') {
+      const response = NextResponse.next();
+      if (token) {
+        response.cookies.delete(COOKIE_NAME);
+      }
+      return response;
+    }
     if (session && request.method === 'GET') {
       return NextResponse.redirect(new URL(session.role === 'admin' ? '/admin' : '/', request.url));
     }

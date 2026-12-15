@@ -137,12 +137,19 @@ export function verifySessionToken(token: string): UserSession | null {
   }
 }
 
-// Inicializa tabla de usuarios y columnas de protección anti-fuerza bruta
-let isInitialized = false;
-export async function ensureUsersTableInitialized() {
-  if (isInitialized) return;
+// Inicializa tabla de usuarios y columnas de protección anti-fuerza bruta (deduplicado para cold starts concurrentes)
+let usersInitPromise: Promise<void> | null = null;
+export function ensureUsersTableInitialized(): Promise<void> {
+  if (!usersInitPromise) {
+    usersInitPromise = runUsersTableInit().catch((err) => {
+      usersInitPromise = null;
+      console.error('Error al inicializar tabla app_users:', err);
+    });
+  }
+  return usersInitPromise;
+}
 
-  try {
+async function runUsersTableInit(): Promise<void> {
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS app_users (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -172,7 +179,7 @@ export async function ensureUsersTableInitialized() {
     `);
 
     // Comprobar si ya existen usuarios; solo sembrar usuarios demo fuera de producción o si ALLOW_DEFAULT_SEED=true
-    const existing = await db.select().from(appUsers).limit(1);
+    const existing = await db.select({ id: appUsers.id }).from(appUsers).limit(1);
     const allowDefaultSeed =
       process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEFAULT_SEED === 'true';
 
@@ -216,10 +223,6 @@ export async function ensureUsersTableInitialized() {
         '⚠️ [SEGURIDAD] La tabla app_users está vacía en producción. Crea un administrador inicial o define temporalmente ALLOW_DEFAULT_SEED=true para inicializar.'
       );
     }
-    isInitialized = true;
-  } catch (err) {
-    console.error('Error al inicializar tabla app_users:', err);
-  }
 }
 
 // Obtener usuario actualmente autenticado desde la cookie, validando vigencia y estado activo en BD
@@ -231,6 +234,9 @@ export async function getCurrentUser(): Promise<UserSession | null> {
 
     const session = verifySessionToken(token);
     if (!session) return null;
+
+    // Garantizar que columnas nuevas (ej. token_version) existan antes de consultar app_users
+    await ensureUsersTableInitialized();
 
     // Revalidar en BD que el usuario siga activo, su versión de token coincida y obtener su rol/nombre vigente
     const [dbUser] = await db
@@ -265,7 +271,8 @@ export async function getCurrentUser(): Promise<UserSession | null> {
       iat: session.iat,
       exp: session.exp,
     };
-  } catch {
+  } catch (err) {
+    console.error('[auth] Error revalidando sesión actual:', err);
     return null;
   }
 }
@@ -293,11 +300,11 @@ export async function requireServerAuth(
   return { ok: true, user };
 }
 
-// Exigir usuario autenticado en páginas de servidor (redirige a /login si no hay sesión)
+// Exigir usuario autenticado en páginas de servidor (redirige a /login?expired=1 para romper bucles si la cookie fue revocada)
 export async function requireAuth(allowedRoles?: Array<'admin' | 'auditor' | 'operator'>): Promise<UserSession> {
   const user = await getCurrentUser();
   if (!user) {
-    redirect('/login');
+    redirect('/login?expired=1');
   }
   if (allowedRoles && !allowedRoles.includes(user.role)) {
     redirect('/');
