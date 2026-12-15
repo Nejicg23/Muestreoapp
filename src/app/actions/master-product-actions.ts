@@ -5,8 +5,12 @@ import { masterProducts, inventoryItems, inventorySessions } from '@/db/schema';
 import { getCurrentUser, requireServerAuth } from '@/lib/auth';
 import { ensureSchemaUpToDate } from '@/db/ensure-schema';
 import { logLegalModification } from '@/lib/audit';
-import { eq, desc, sql } from 'drizzle-orm';
+import { eq, desc, sql, and, ne } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
+import {
+  validateMasterProductUpdate,
+  type MasterProductUpdateInput,
+} from '@/lib/master-product-validation';
 
 // 1. Listar productos de la base madre (solo activos por defecto, con límite seguro)
 export async function listMasterProducts(activeOnly: boolean = true, limit: number = 500) {
@@ -423,6 +427,159 @@ export async function syncMasterFromSessionAction(sessionId: string): Promise<{
     return {
       success: false,
       error: err instanceof Error ? err.message : 'Error al sincronizar desde sesión',
+    };
+  }
+}
+
+export interface UpdatedMasterProductDTO {
+  id: string;
+  sku: string;
+  barcode: string | null;
+  description: string;
+  boxCost: number;
+  packQuantity: number;
+  unitCostCalculated: number;
+  location: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Actualiza un producto maestro individual en la Base Madre (nombre, SKU, código de barras,
+ * precio/costo por caja, factor de empaque, costo unitario, ubicación y estado).
+ * Restringido a Administradores y asentado en la bitácora legal de modificaciones.
+ */
+export async function updateMasterProductAction(
+  payload: MasterProductUpdateInput
+): Promise<{
+  success: boolean;
+  product?: UpdatedMasterProductDTO;
+  error?: string;
+}> {
+  try {
+    const auth = await requireServerAuth(['admin']);
+    if (!auth.ok) {
+      return { success: false, error: auth.error };
+    }
+    await ensureSchemaUpToDate();
+
+    const validated = validateMasterProductUpdate(payload);
+    if (!validated.ok) {
+      return { success: false, error: validated.error };
+    }
+    const clean = validated.data;
+
+    const [existing] = await db
+      .select()
+      .from(masterProducts)
+      .where(eq(masterProducts.id, clean.id))
+      .limit(1);
+
+    if (!existing) {
+      return { success: false, error: 'El producto maestro no existe o fue eliminado.' };
+    }
+
+    // Verificar colisión de SKU contra otro registro distinto
+    if (existing.sku !== clean.sku) {
+      const [duplicate] = await db
+        .select({ id: masterProducts.id, description: masterProducts.description })
+        .from(masterProducts)
+        .where(and(eq(masterProducts.sku, clean.sku), ne(masterProducts.id, clean.id)))
+        .limit(1);
+
+      if (duplicate) {
+        return {
+          success: false,
+          error: `Ya existe otro producto con el SKU "${clean.sku}" (${duplicate.description}).`,
+        };
+      }
+    }
+
+    const now = new Date();
+    const [updated] = await db
+      .update(masterProducts)
+      .set({
+        sku: clean.sku,
+        barcode: clean.barcode,
+        description: clean.description,
+        boxCost: clean.boxCost,
+        packQuantity: clean.packQuantity,
+        unitCostCalculated: clean.unitCostCalculated,
+        location: clean.location,
+        isActive: clean.isActive,
+        updatedAt: now,
+      })
+      .where(eq(masterProducts.id, clean.id))
+      .returning();
+
+    if (!updated) {
+      return { success: false, error: 'No se pudo actualizar el producto maestro.' };
+    }
+
+    await logLegalModification({
+      userId: `${auth.user.fullName} (@${auth.user.username})`,
+      userRole: auth.user.role,
+      actionType: 'master_product_updated',
+      entityType: 'master_products',
+      entityId: updated.id,
+      itemSku: updated.sku,
+      itemDescription: updated.description,
+      previousValue: {
+        sku: existing.sku,
+        barcode: existing.barcode,
+        description: existing.description,
+        boxCost: Number(existing.boxCost),
+        packQuantity: existing.packQuantity,
+        unitCostCalculated: Number(existing.unitCostCalculated),
+        location: existing.location,
+        isActive: existing.isActive,
+      },
+      newValue: {
+        sku: updated.sku,
+        barcode: updated.barcode,
+        description: updated.description,
+        boxCost: Number(updated.boxCost),
+        packQuantity: updated.packQuantity,
+        unitCostCalculated: Number(updated.unitCostCalculated),
+        location: updated.location,
+        isActive: updated.isActive,
+      },
+      reason: clean.reason,
+    });
+
+    revalidatePath('/admin/master-products');
+
+    return {
+      success: true,
+      product: {
+        id: updated.id,
+        sku: updated.sku,
+        barcode: updated.barcode,
+        description: updated.description,
+        boxCost: Number(updated.boxCost),
+        packQuantity: updated.packQuantity,
+        unitCostCalculated: Number(updated.unitCostCalculated),
+        location: updated.location,
+        isActive: updated.isActive,
+        createdAt: updated.createdAt.toISOString(),
+        updatedAt: updated.updatedAt.toISOString(),
+      },
+    };
+  } catch (err: unknown) {
+    const pgCode =
+      (err as { code?: string; cause?: { code?: string } })?.code ||
+      (err as { code?: string; cause?: { code?: string } })?.cause?.code;
+    if (pgCode === '23505') {
+      return {
+        success: false,
+        error: 'Ya existe otro producto maestro registrado con ese SKU.',
+      };
+    }
+    console.error('Error actualizando producto maestro:', err);
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Error al actualizar el producto maestro',
     };
   }
 }

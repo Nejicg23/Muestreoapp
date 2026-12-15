@@ -69,6 +69,7 @@ export interface LegalModificationPayload {
     | 'discrepancy_approved'
     | 'discrepancy_rejected'
     | 'master_catalog_imported'
+    | 'master_product_updated'
     | 'shortage_session_created'
     | 'shortage_item_added';
   entityType:

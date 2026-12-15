@@ -21,7 +21,9 @@ import {
   CheckCircle2,
   FileSpreadsheet,
   RefreshCw,
+  Pencil,
 } from 'lucide-react';
+import EditMasterProductModal from './EditMasterProductModal';
 import {
   parseMasterProductsBuffer,
   parseMasterProductsCSV,
@@ -31,6 +33,7 @@ import {
   bulkUpsertMasterProductsAction,
   listSessionsForMasterSyncAction,
   syncMasterFromSessionAction,
+  type UpdatedMasterProductDTO,
 } from '@/app/actions/master-product-actions';
 
 interface MasterProductRow {
@@ -69,6 +72,7 @@ export default function MasterProductsPage() {
   const [totalPages, setTotalPages] = useState(1);
   const [reloadTick, setReloadTick] = useState(0);
   const [selectedProduct, setSelectedProduct] = useState<MasterProductRow | null>(null);
+  const [editingProduct, setEditingProduct] = useState<MasterProductRow | null>(null);
 
   // Modal Importar Excel/CSV
   const [isImportOpen, setIsImportOpen] = useState(false);
@@ -252,6 +256,20 @@ export default function MasterProductsPage() {
     }
   };
 
+  const handleProductUpdated = useCallback((updated: UpdatedMasterProductDTO) => {
+    setProducts((prev) =>
+      prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item))
+    );
+    setSelectedProduct((prev) =>
+      prev && prev.id === updated.id ? { ...prev, ...updated } : prev
+    );
+    setEditingProduct(null);
+    setBanner({
+      type: 'ok',
+      text: `Producto "${updated.sku} — ${updated.description}" actualizado correctamente en Base Madre.`,
+    });
+  }, []);
+
   return (
     <div className="max-w-6xl mx-auto px-3 sm:px-6 py-5 pb-24 space-y-5 overflow-x-hidden">
       {/* Encabezado */}
@@ -389,9 +407,16 @@ export default function MasterProductsPage() {
                   <span className="text-xs font-mono font-bold text-cyan-300 bg-cyan-950/60 border border-cyan-800/50 px-2 py-0.5 rounded-md">
                     SKU: {product.sku}
                   </span>
-                  <span className="text-[11px] font-mono text-[#A1A1AA] bg-white/[0.05] px-2 py-0.5 rounded-md">
-                    1x{product.packQuantity || 1}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {!product.isActive && (
+                      <span className="text-[10px] font-semibold text-rose-300 bg-rose-500/15 border border-rose-500/30 px-1.5 py-0.5 rounded-md">
+                        Inactivo
+                      </span>
+                    )}
+                    <span className="text-[11px] font-mono text-[#A1A1AA] bg-white/[0.05] px-2 py-0.5 rounded-md">
+                      1x{product.packQuantity || 1}
+                    </span>
+                  </div>
                 </div>
 
                 {product.barcode && product.barcode !== product.sku && (
@@ -416,14 +441,25 @@ export default function MasterProductsPage() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setSelectedProduct(product)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs font-medium text-white transition-colors cursor-pointer"
-                >
-                  <Eye className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Detalles</span>
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setEditingProduct(product)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-xs font-semibold text-cyan-300 transition-colors cursor-pointer"
+                    aria-label={`Editar ${product.description}`}
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>Editar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedProduct(product)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-xs font-medium text-white transition-colors cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Ver</span>
+                  </button>
+                </div>
               </div>
             </div>
           ))}
@@ -752,17 +788,40 @@ export default function MasterProductsPage() {
               </div>
             </div>
 
-            <div className="flex items-center justify-between text-[11px] text-[#71717A] pt-2 border-t border-white/[0.08]">
-              <span>
-                Estado:{' '}
-                <strong className={selectedProduct.isActive ? 'text-emerald-400' : 'text-rose-400'}>
-                  {selectedProduct.isActive ? 'Activo' : 'Inactivo'}
-                </strong>
-              </span>
-              <span className="font-mono">ID: {selectedProduct.id.slice(0, 8)}</span>
+            <div className="flex items-center justify-between gap-3 text-[11px] text-[#71717A] pt-3 border-t border-white/[0.08]">
+              <div className="flex items-center gap-3">
+                <span>
+                  Estado:{' '}
+                  <strong className={selectedProduct.isActive ? 'text-emerald-400' : 'text-rose-400'}>
+                    {selectedProduct.isActive ? 'Activo' : 'Inactivo'}
+                  </strong>
+                </span>
+                <span className="font-mono">ID: {selectedProduct.id.slice(0, 8)}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = selectedProduct;
+                  setSelectedProduct(null);
+                  setEditingProduct(target);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-xs font-semibold text-cyan-300 transition-colors cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Editar producto</span>
+              </button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal de Edición de Producto Maestro */}
+      {editingProduct && (
+        <EditMasterProductModal
+          product={editingProduct}
+          onClose={() => setEditingProduct(null)}
+          onSaved={handleProductUpdated}
+        />
       )}
     </div>
   );
