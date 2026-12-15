@@ -498,7 +498,7 @@ export default function MasterProductsPage() {
       {/* Modal: Importar Excel / CSV a Base Madre */}
       {isImportOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => !isImporting && setIsImportOpen(false)}
         >
           <div
@@ -624,7 +624,7 @@ export default function MasterProductsPage() {
       {/* Modal: Alimentar Base Madre desde Sesión existente */}
       {isSessionSyncOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => !isSyncingSession && setIsSessionSyncOpen(false)}
         >
           <div
@@ -710,7 +710,7 @@ export default function MasterProductsPage() {
       {/* Modal de Detalles del Producto */}
       {selectedProduct && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => setSelectedProduct(null)}
         >
           <div

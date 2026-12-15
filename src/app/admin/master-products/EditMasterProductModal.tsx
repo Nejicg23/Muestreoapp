@@ -130,24 +130,26 @@ export default function EditMasterProductModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
       onClick={() => !isSaving && onClose()}
     >
-      <div
-        className="w-full max-w-lg rounded-2xl bg-[#141416] border border-white/[0.12] p-4 sm:p-5 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto"
+      <form
+        onSubmit={handleSubmit}
+        className="w-full sm:max-w-lg max-h-[92dvh] sm:max-h-[90dvh] rounded-t-2xl sm:rounded-2xl bg-[#141416] border-t sm:border border-white/[0.12] shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3">
+        {/* Encabezado fijo */}
+        <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-3 sm:px-5 sm:py-4 border-b border-white/[0.08]">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
               <Pencil className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-bold text-white leading-tight">
+              <h2 className="text-sm sm:text-base font-bold text-white leading-tight truncate">
                 Editar Producto en Base Madre
               </h2>
               <p className="text-[11px] text-[#A1A1AA] truncate">
-                Corrige nombre, códigos, precios o factor de empaque
+                Nombre, códigos, precios y factor de empaque
               </p>
             </div>
           </div>
@@ -155,24 +157,25 @@ export default function EditMasterProductModal({
             type="button"
             disabled={isSaving}
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[#A1A1AA] hover:text-white hover:bg-white/[0.08] cursor-pointer"
+            className="p-1.5 rounded-lg text-[#A1A1AA] hover:text-white hover:bg-white/[0.08] cursor-pointer shrink-0"
             aria-label="Cerrar modal de edición"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {error && (
-          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
-          </div>
-        )}
+        {/* Cuerpo desplazable */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3 sm:px-5 sm:py-4 space-y-3">
+          {error && (
+            <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
 
-        <form onSubmit={handleSubmit} className="space-y-3.5">
           {/* Nombre / Descripción */}
           <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1">
+            <label className="block text-[11px] sm:text-xs font-semibold text-slate-300 mb-1">
               Nombre / Descripción *
             </label>
             <input
@@ -182,15 +185,15 @@ export default function EditMasterProductModal({
               disabled={isSaving}
               required
               placeholder="Ej. Paracetamol 500mg Caja x 20"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm text-white placeholder-[#71717A] focus:outline-none focus:border-cyan-400"
+              className="w-full px-3 py-2 rounded-xl bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm text-white placeholder-[#71717A] focus:outline-none focus:border-cyan-400"
             />
           </div>
 
           {/* SKU y Código de Barras */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Código SKU / Cód. Id *
+              <label className="block text-[11px] sm:text-xs font-semibold text-slate-300 mb-1">
+                Código SKU / Id *
               </label>
               <input
                 type="text"
@@ -199,13 +202,13 @@ export default function EditMasterProductModal({
                 disabled={isSaving}
                 required
                 placeholder="Ej. 001234"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm font-mono text-white placeholder-[#71717A] focus:outline-none focus:border-cyan-400"
+                className="w-full px-3 py-2 rounded-xl bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm font-mono text-white placeholder-[#71717A] focus:outline-none focus:border-cyan-400"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Código de Barras
+              <label className="block text-[11px] sm:text-xs font-semibold text-slate-300 mb-1">
+                Cód. de Barras
               </label>
               <input
                 type="text"
@@ -213,16 +216,16 @@ export default function EditMasterProductModal({
                 onChange={(e) => setBarcode(e.target.value)}
                 disabled={isSaving}
                 placeholder="Opcional"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm font-mono text-white placeholder-[#71717A] focus:outline-none focus:border-cyan-400"
+                className="w-full px-3 py-2 rounded-xl bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm font-mono text-white placeholder-[#71717A] focus:outline-none focus:border-cyan-400"
               />
             </div>
           </div>
 
           {/* Precio Caja y Factor de Empaque */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Precio / Costo Caja ($) *
+              <label className="block text-[11px] sm:text-xs font-semibold text-slate-300 mb-1">
+                Precio / Caja ($) *
               </label>
               <input
                 type="number"
@@ -233,13 +236,13 @@ export default function EditMasterProductModal({
                 onChange={(e) => setBoxCost(e.target.value)}
                 disabled={isSaving}
                 required
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm font-mono text-white focus:outline-none focus:border-cyan-400"
+                className="w-full px-3 py-2 rounded-xl bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm font-mono text-white focus:outline-none focus:border-cyan-400"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Factor Empaque (1xN) *
+              <label className="block text-[11px] sm:text-xs font-semibold text-slate-300 mb-1">
+                Factor (1xN) *
               </label>
               <input
                 type="number"
@@ -250,17 +253,17 @@ export default function EditMasterProductModal({
                 onChange={(e) => setPackQuantity(e.target.value)}
                 disabled={isSaving}
                 required
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm font-mono text-white focus:outline-none focus:border-cyan-400"
+                className="w-full px-3 py-2 rounded-xl bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm font-mono text-white focus:outline-none focus:border-cyan-400"
               />
             </div>
           </div>
 
           {/* Costo Unitario / Fracción */}
-          <div className="p-3 rounded-xl bg-[#0E0E10] border border-white/[0.08] space-y-2">
+          <div className="p-2.5 sm:p-3 rounded-xl bg-[#0E0E10] border border-white/[0.08] space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+              <label className="text-[11px] sm:text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                 <Calculator className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Costo Unitario / Fracción ($)</span>
+                <span>Costo Unitario ($)</span>
               </label>
               <label className="inline-flex items-center gap-1.5 text-[11px] text-cyan-300 cursor-pointer select-none">
                 <input
@@ -281,7 +284,7 @@ export default function EditMasterProductModal({
             </div>
 
             {autoCalcUnit ? (
-              <div className="flex items-center justify-between text-xs font-mono px-3 py-2 rounded-lg bg-[#1B1B1F] border border-white/[0.06]">
+              <div className="flex items-center justify-between text-xs font-mono px-3 py-1.5 rounded-lg bg-[#1B1B1F] border border-white/[0.06]">
                 <span className="text-[#A1A1AA]">
                   ${Number.isFinite(parsedBox) ? parsedBox.toFixed(2) : '0.00'} ÷{' '}
                   {Number.isInteger(parsedPack) && parsedPack > 0 ? parsedPack : 1}
@@ -299,15 +302,15 @@ export default function EditMasterProductModal({
                 value={unitCost}
                 onChange={(e) => setUnitCost(e.target.value)}
                 disabled={isSaving}
-                className="w-full px-3 py-2 rounded-lg bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm font-mono text-emerald-300 focus:outline-none focus:border-cyan-400"
+                className="w-full px-3 py-1.5 rounded-lg bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm font-mono text-emerald-300 focus:outline-none focus:border-cyan-400"
               />
             )}
           </div>
 
           {/* Ubicación y Estado */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1">
+              <label className="block text-[11px] sm:text-xs font-semibold text-slate-300 mb-1">
                 Ubicación
               </label>
               <input
@@ -315,70 +318,73 @@ export default function EditMasterProductModal({
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
                 disabled={isSaving}
-                placeholder="Ej. Pasillo A - Estante 2"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm text-white placeholder-[#71717A] focus:outline-none focus:border-cyan-400"
+                placeholder="Ej. Pasillo A"
+                className="w-full px-3 py-2 rounded-xl bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm text-white placeholder-[#71717A] focus:outline-none focus:border-cyan-400"
               />
             </div>
 
             <div className="flex flex-col justify-end">
-              <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Estado en Catálogo
+              <label className="block text-[11px] sm:text-xs font-semibold text-slate-300 mb-1">
+                Estado
               </label>
               <button
                 type="button"
                 disabled={isSaving}
                 onClick={() => setIsActive((prev) => !prev)}
-                className={`w-full px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer truncate ${
                   isActive
                     ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20'
                     : 'bg-rose-500/15 border-rose-500/35 text-rose-300 hover:bg-rose-500/20'
                 }`}
               >
-                {isActive ? 'Activo en Base Madre' : 'Inactivo (Oculto en búsquedas)'}
+                {isActive ? 'Activo' : 'Inactivo'}
               </button>
             </div>
           </div>
 
           {/* Motivo para bitácora */}
           <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1">
-              Motivo de la corrección (opcional)
+            <label className="block text-[11px] sm:text-xs font-semibold text-slate-300 mb-1">
+              Motivo del ajuste (opcional)
             </label>
             <input
               type="text"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               disabled={isSaving}
-              placeholder="Ej. Factor importado mal desde Excel (era 1x30)"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm text-white placeholder-[#71717A] focus:outline-none focus:border-cyan-400"
+              placeholder="Ej. Factor importado mal desde Excel"
+              className="w-full px-3 py-2 rounded-xl bg-[#1B1B1F] border border-white/[0.12] text-base sm:text-sm text-white placeholder-[#71717A] focus:outline-none focus:border-cyan-400"
             />
           </div>
+        </div>
 
-          {/* Botones */}
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={onClose}
-              className="px-4 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-semibold text-slate-200 cursor-pointer"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              disabled={isSaving}
-              className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-[#0C0C0E] text-xs font-bold disabled:opacity-40 cursor-pointer inline-flex items-center gap-1.5"
-            >
-              {isSaving ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Save className="w-3.5 h-3.5" />
-              )}
-              <span>{isSaving ? 'Guardando...' : 'Guardar Cambios'}</span>
-            </button>
-          </div>
-        </form>
-      </div>
+        {/* Pie fijo siempre visible por encima de BottomNav y teclado móvil */}
+        <div
+          className="shrink-0 flex items-center justify-end gap-2 px-4 pt-3 sm:px-5 border-t border-white/[0.08] bg-[#141416]"
+          style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))' }}
+        >
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={onClose}
+            className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-semibold text-slate-200 cursor-pointer"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={isSaving}
+            className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-[#0C0C0E] text-xs font-bold disabled:opacity-40 cursor-pointer inline-flex items-center justify-center gap-1.5"
+          >
+            {isSaving ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Save className="w-3.5 h-3.5" />
+            )}
+            <span>{isSaving ? 'Guardando...' : 'Guardar Cambios'}</span>
+          </button>
+        </div>
+      </form>
     </div>
   );
 }
