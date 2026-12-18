@@ -537,55 +537,53 @@ export default function CountingClient({
       expirationDate: directExpiry || null,
     };
 
-    if (isOnline) {
-      // Registro directo al servidor PostgreSQL
-      const res = await recordDirectCount(payload);
-      if (res.success && res.data) {
-        setRecentCounts((prev) => [res.data as any, ...prev]);
+    const offlineCountPayload = {
+      clientUuid: crypto.randomUUID(),
+      sessionId: session.id,
+      itemId: selectedItem.id,
+      inputQuantity: quantity,
+      inputUnit: unitMode,
+      countedPacks: breakdown.countedPacks,
+      countedLoose: breakdown.countedLoose,
+      countedQuantity: breakdown.countedQuantity,
+      locationScanned: scanLocation || selectedItem.location,
+      batchNumber: directBatch || null,
+      expirationDate: directExpiry || null,
+      countedBy: operatorName,
+      inputMethod: 'scanner' as const,
+      isRecount,
+      countedAt: new Date().toISOString(),
+    };
+
+    if (isOnline && (typeof navigator === 'undefined' || navigator.onLine)) {
+      try {
+        // Registro directo al servidor PostgreSQL
+        const res = await recordDirectCount(payload);
+        if (res.success && res.data) {
+          setRecentCounts((prev) => [res.data as any, ...prev]);
+          setFeedbackMsg({
+            text: ` Conteo guardado: +${breakdown.countedQuantity} fracciones (${breakdown.countedPacks} u, ${breakdown.countedLoose} f)`,
+            type: 'success',
+          });
+          playFeedbackSound('success');
+        } else {
+          await saveOfflineCount(offlineCountPayload);
+          setFeedbackMsg({
+            text: ' Servidor no respondió, conteo respaldado en memoria local (offline)',
+            type: 'error',
+          });
+        }
+      } catch {
+        await saveOfflineCount(offlineCountPayload);
         setFeedbackMsg({
-          text: ` Conteo guardado: +${breakdown.countedQuantity} fracciones (${breakdown.countedPacks} u, ${breakdown.countedLoose} f)`,
+          text: ` Sin conexión estable. Conteo guardado OFFLINE (+${breakdown.countedQuantity} fracciones) para sincronizar al reconectar.`,
           type: 'success',
         });
         playFeedbackSound('success');
-      } else {
-        // En caso de error inesperado, respaldo a Dexie
-        await saveOfflineCount({
-          clientUuid: crypto.randomUUID(),
-          sessionId: session.id,
-          itemId: selectedItem.id,
-          inputQuantity: quantity,
-          inputUnit: unitMode,
-          countedPacks: breakdown.countedPacks,
-          countedLoose: breakdown.countedLoose,
-          countedQuantity: breakdown.countedQuantity,
-          locationScanned: scanLocation || selectedItem.location,
-          countedBy: operatorName,
-          inputMethod: 'scanner',
-          isRecount,
-          countedAt: new Date().toISOString(),
-        });
-        setFeedbackMsg({
-          text: ' Servidor no respondió, conteo respaldado en memoria local (offline)',
-          type: 'error',
-        });
       }
     } else {
       // Modo Offline: Dexie Storage
-      await saveOfflineCount({
-        clientUuid: crypto.randomUUID(),
-        sessionId: session.id,
-        itemId: selectedItem.id,
-        inputQuantity: quantity,
-        inputUnit: unitMode,
-        countedPacks: breakdown.countedPacks,
-        countedLoose: breakdown.countedLoose,
-        countedQuantity: breakdown.countedQuantity,
-        locationScanned: scanLocation || selectedItem.location,
-        countedBy: operatorName,
-        inputMethod: 'scanner',
-        isRecount,
-        countedAt: new Date().toISOString(),
-      });
+      await saveOfflineCount(offlineCountPayload);
       setFeedbackMsg({
         text: ` Guardado OFFLINE (+${breakdown.countedQuantity} fracciones). Se sincronizará al reconectar.`,
         type: 'success',
@@ -616,46 +614,65 @@ export default function CountingClient({
       reportedBy: operatorName,
     };
 
-    if (isOnline) {
-      const res = await recordOperatorNovelty(payload);
-      if (res.success) {
-        if (noveltyType === 'cruce_mercancia') {
-          // Marcar localmente el ítem como en reconteo / revisión
-          setSelectedItem({ ...selectedItem, requiresRecount: true });
-          setItems((prev) =>
-            prev.map((i) =>
-              i.id === selectedItem.id ? { ...i, requiresRecount: true } : i
-            )
-          );
-          setFeedbackMsg({
-            text: `Solicitud de revisión de cruce enviada al Administrador. Ítem marcado para reconteo.`,
-            type: 'success',
-          });
+    const offlineNoveltyPayload = {
+      clientUuid: crypto.randomUUID(),
+      sessionId: session.id,
+      itemId: selectedItem.id,
+      noveltyType,
+      quantity: noveltyQty,
+      batchNumber: noveltyBatch || null,
+      expirationDate: noveltyExpiry || null,
+      imageUrl: noveltyImage || null,
+      notes: noveltyNotes || null,
+      reportedBy: operatorName,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (isOnline && (typeof navigator === 'undefined' || navigator.onLine)) {
+      try {
+        const res = await recordOperatorNovelty(payload);
+        if (res.success) {
+          if (noveltyType === 'cruce_mercancia') {
+            // Marcar localmente el ítem como en reconteo / revisión
+            setSelectedItem({ ...selectedItem, requiresRecount: true });
+            setItems((prev) =>
+              prev.map((i) =>
+                i.id === selectedItem.id ? { ...i, requiresRecount: true } : i
+              )
+            );
+            setFeedbackMsg({
+              text: `Solicitud de revisión de cruce enviada al Administrador. Ítem marcado para reconteo.`,
+              type: 'success',
+            });
+          } else {
+            setFeedbackMsg({
+              text: ` Novedad registrada con éxito (${noveltyType})`,
+              type: 'success',
+            });
+          }
+          playFeedbackSound('success');
         } else {
+          await saveOfflineNovelty(offlineNoveltyPayload);
           setFeedbackMsg({
-            text: ` Novedad registrada con éxito (${noveltyType})`,
+            text: ` Servidor no respondió. Novedad respaldada OFFLINE para sincronizar luego.`,
             type: 'success',
           });
         }
+      } catch {
+        await saveOfflineNovelty(offlineNoveltyPayload);
+        setFeedbackMsg({
+          text: ` Sin conexión estable. Novedad guardada OFFLINE para sincronizar al reconectar.`,
+          type: 'success',
+        });
         playFeedbackSound('success');
       }
     } else {
-      await saveOfflineNovelty({
-        clientUuid: crypto.randomUUID(),
-        sessionId: session.id,
-        itemId: selectedItem.id,
-        noveltyType,
-        quantity: noveltyQty,
-        batchNumber: noveltyBatch || null,
-        expirationDate: noveltyExpiry || null,
-        notes: noveltyNotes || null,
-        reportedBy: operatorName,
-        createdAt: new Date().toISOString(),
-      });
+      await saveOfflineNovelty(offlineNoveltyPayload);
       setFeedbackMsg({
         text: ` Novedad guardada OFFLINE`,
         type: 'success',
       });
+      playFeedbackSound('success');
     }
 
     setRecentNovelties((prev) => [

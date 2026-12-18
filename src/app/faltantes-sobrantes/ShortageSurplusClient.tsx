@@ -46,6 +46,11 @@ import {
   formatStockBreakdown,
   type InventorySummary,
 } from '@/lib/inventory-consolidator';
+import {
+  enqueueOfflineMutation,
+  isLikelyNetworkError,
+  OFFLINE_SYNC_COMPLETED_EVENT,
+} from '@/lib/offline-sync-manager';
 
 interface ActiveSessionPayload {
   session: {
@@ -249,6 +254,19 @@ export default function ShortageSurplusClient({
     }
   };
 
+  // Recargar automáticamente cuando la sincronización offline envíe cambios pendientes al servidor
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onSynced = () => {
+      void refreshSessionsAndActive(active?.session.id);
+    };
+    window.addEventListener(OFFLINE_SYNC_COMPLETED_EVENT, onSynced);
+    return () => {
+      window.removeEventListener(OFFLINE_SYNC_COMPLETED_EVENT, onSynced);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active?.session.id]);
+
   const handleSelectSession = async (sessionId: string) => {
     if (!sessionId) return;
     setIsLoadingSession(true);
@@ -313,43 +331,81 @@ export default function ShortageSurplusClient({
       return;
     }
 
+    const resetAddForm = () => {
+      setSku('');
+      setBarcode('');
+      setDescription('');
+      setPackQuantity(1);
+      setBoxCost('');
+      setSystemPacks(0);
+      setSystemLoose(0);
+      setPhysicalPacks(0);
+      setPhysicalLoose(0);
+      setLocation('');
+      setNotes('');
+    };
+
+    const payload = {
+      sessionId: active.session.id,
+      sku: sku.trim(),
+      barcode: barcode.trim() || null,
+      description: description.trim(),
+      packQuantity: Math.max(1, packQuantity || 1),
+      boxCost: parseFloat(boxCost) || 0,
+      systemPacks,
+      systemLoose: packQuantity <= 1 ? 0 : systemLoose,
+      physicalPacks,
+      physicalLoose: packQuantity <= 1 ? 0 : physicalLoose,
+      location: location.trim() || null,
+      notes: notes.trim() || null,
+    };
+
     setIsAddingItem(true);
     setBanner(null);
     try {
-      const res = await addShortageSurplusItemAction({
-        sessionId: active.session.id,
-        sku: sku.trim(),
-        barcode: barcode.trim() || null,
-        description: description.trim(),
-        packQuantity: Math.max(1, packQuantity || 1),
-        boxCost: parseFloat(boxCost) || 0,
-        systemPacks,
-        systemLoose: packQuantity <= 1 ? 0 : systemLoose,
-        physicalPacks,
-        physicalLoose: packQuantity <= 1 ? 0 : physicalLoose,
-        location: location.trim() || null,
-        notes: notes.trim() || null,
-      });
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        await enqueueOfflineMutation(
+          'shortage_add_item',
+          `Faltante/Sobrante: ${payload.description}`,
+          payload
+        );
+        resetAddForm();
+        setBanner({
+          type: 'ok',
+          text: 'Sin conexión: ítem guardado en modo offline. Se sincronizará automáticamente al recuperar señal.',
+        });
+        return;
+      }
+
+      const res = await addShortageSurplusItemAction(payload);
 
       if (res.success) {
         await refreshSessionsAndActive(active.session.id);
-        setSku('');
-        setBarcode('');
-        setDescription('');
-        setPackQuantity(1);
-        setBoxCost('');
-        setSystemPacks(0);
-        setSystemLoose(0);
-        setPhysicalPacks(0);
-        setPhysicalLoose(0);
-        setLocation('');
-        setNotes('');
+        resetAddForm();
         setBanner({
           type: 'ok',
           text: 'Ítem registrado y calculado en la sesión persistente.',
         });
       } else {
         setBanner({ type: 'error', text: res.error || 'Error al registrar ítem.' });
+      }
+    } catch (err: unknown) {
+      if (isLikelyNetworkError(err)) {
+        await enqueueOfflineMutation(
+          'shortage_add_item',
+          `Faltante/Sobrante: ${payload.description}`,
+          payload
+        );
+        resetAddForm();
+        setBanner({
+          type: 'ok',
+          text: 'Conexión perdida: ítem respaldado offline en tu dispositivo. Se enviará al servidor al reconectar.',
+        });
+      } else {
+        setBanner({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Error al registrar ítem.',
+        });
       }
     } finally {
       setIsAddingItem(false);
@@ -371,19 +427,35 @@ export default function ShortageSurplusClient({
   const handleConfirmRevision = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!active || !reviseTarget) return;
+    const payload = {
+      sessionId: active.session.id,
+      itemId: reviseTarget.id,
+      systemPacks: revSystemPacks,
+      systemLoose: reviseTarget.packQuantity <= 1 ? 0 : revSystemLoose,
+      physicalPacks: revPhysicalPacks,
+      physicalLoose: reviseTarget.packQuantity <= 1 ? 0 : revPhysicalLoose,
+      location: revLocation,
+      revisionNotes: revNotes,
+    };
+
     setIsRevising(true);
     setBanner(null);
     try {
-      const res = await reviseShortageSurplusItemAction({
-        sessionId: active.session.id,
-        itemId: reviseTarget.id,
-        systemPacks: revSystemPacks,
-        systemLoose: reviseTarget.packQuantity <= 1 ? 0 : revSystemLoose,
-        physicalPacks: revPhysicalPacks,
-        physicalLoose: reviseTarget.packQuantity <= 1 ? 0 : revPhysicalLoose,
-        location: revLocation,
-        revisionNotes: revNotes,
-      });
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        await enqueueOfflineMutation(
+          'shortage_revise_item',
+          `Revisión: ${reviseTarget.description}`,
+          payload
+        );
+        setReviseTarget(null);
+        setBanner({
+          type: 'ok',
+          text: `Sin conexión: revisión de "${reviseTarget.description}" guardada offline. Se sincronizará automáticamente al reconectar.`,
+        });
+        return;
+      }
+
+      const res = await reviseShortageSurplusItemAction(payload);
       if (res.success) {
         await refreshSessionsAndActive(active.session.id);
         setReviseTarget(null);
@@ -393,6 +465,24 @@ export default function ShortageSurplusClient({
         });
       } else {
         setBanner({ type: 'error', text: res.error || 'Error al guardar revisión.' });
+      }
+    } catch (err: unknown) {
+      if (isLikelyNetworkError(err)) {
+        await enqueueOfflineMutation(
+          'shortage_revise_item',
+          `Revisión: ${reviseTarget.description}`,
+          payload
+        );
+        setReviseTarget(null);
+        setBanner({
+          type: 'ok',
+          text: `Conexión perdida: revisión de "${reviseTarget.description}" respaldada offline para sincronizar al reconectar.`,
+        });
+      } else {
+        setBanner({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Error al guardar revisión.',
+        });
       }
     } finally {
       setIsRevising(false);

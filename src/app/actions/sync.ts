@@ -14,6 +14,7 @@ import { requireServerAuth } from '@/lib/auth';
 import { loadSessionDetailsInternal } from '@/lib/session-data';
 import { logLegalModification } from '@/lib/audit';
 import { ensureSchemaUpToDate } from '@/db/ensure-schema';
+import { persistEvidenceImage } from '@/lib/media-storage';
 
 // ==========================================
 // 1. SESIONES DE INVENTARIO
@@ -251,6 +252,9 @@ export interface SyncCountPayload {
   countedLoose: number;
   countedQuantity: number;
   locationScanned?: string | null;
+  batchNumber?: string | null;
+  expirationDate?: string | null;
+  imageUrl?: string | null;
   countedBy: string;
   inputMethod: 'scanner' | 'manual';
   isRecount: boolean;
@@ -265,6 +269,7 @@ export interface SyncNoveltyPayload {
   quantity: number;
   batchNumber?: string | null;
   expirationDate?: string | null;
+  imageUrl?: string | null;
   notes?: string | null;
   reportedBy: string;
   createdAt: string;
@@ -300,6 +305,18 @@ export async function syncOfflineBatch(payload: {
     const canRecount = user.role === 'admin' || user.role === 'auditor';
     const chunkSize = 100;
 
+    // Persistir imágenes adjuntas en Storage antes de abrir la transacción SQL
+    const countImageUrls = await Promise.all(
+      (payload.counts || []).map((c) =>
+        persistEvidenceImage(c.imageUrl, 'counts', c.itemId || c.clientUuid)
+      )
+    );
+    const noveltyImageUrls = await Promise.all(
+      (payload.novelties || []).map((n) =>
+        persistEvidenceImage(n.imageUrl, 'novelties', n.itemId || n.clientUuid)
+      )
+    );
+
     // Inserción transaccional por lotes con validación de pertenencia a la sesión e idempotencia por client_uuid
     const { syncedCountsCount, syncedNoveltiesCount } = await db.transaction(async (tx) => {
       let countsInserted = 0;
@@ -313,8 +330,9 @@ export async function syncOfflineBatch(payload: {
 
       if (payload.counts && payload.counts.length > 0) {
         const countRows = payload.counts
+          .map((c, idx) => ({ c, storedImageUrl: countImageUrls[idx] }))
           .filter(
-            (c) =>
+            ({ c }) =>
               validItemIds.has(c.itemId) &&
               typeof c.inputQuantity === 'number' &&
               !Number.isNaN(c.inputQuantity) &&
@@ -323,7 +341,7 @@ export async function syncOfflineBatch(payload: {
               !Number.isNaN(c.countedQuantity) &&
               c.countedQuantity >= 0
           )
-          .map((c) => {
+          .map(({ c, storedImageUrl }) => {
             const isRecountAllowed = Boolean(c.isRecount) && canRecount;
             return {
               sessionId: payload.sessionId,
@@ -334,6 +352,9 @@ export async function syncOfflineBatch(payload: {
               countedLoose: Math.max(0, Number(c.countedLoose) || 0).toString(),
               countedQuantity: c.countedQuantity.toString(),
               locationScanned: c.locationScanned || null,
+              batchNumber: c.batchNumber || null,
+              expirationDate: c.expirationDate ? new Date(c.expirationDate) : null,
+              imageUrl: storedImageUrl,
               countedBy: effectiveUser,
               inputMethod: c.inputMethod || 'scanner',
               isRecount: isRecountAllowed,
@@ -355,20 +376,22 @@ export async function syncOfflineBatch(payload: {
 
       if (payload.novelties && payload.novelties.length > 0) {
         const noveltyRows = payload.novelties
+          .map((n, idx) => ({ n, storedImageUrl: noveltyImageUrls[idx] }))
           .filter(
-            (n) =>
+            ({ n }) =>
               validItemIds.has(n.itemId) &&
               typeof n.quantity === 'number' &&
               !Number.isNaN(n.quantity) &&
               n.quantity >= 0
           )
-          .map((n) => ({
+          .map(({ n, storedImageUrl }) => ({
             sessionId: payload.sessionId,
             itemId: n.itemId,
             noveltyType: n.noveltyType,
             quantity: n.quantity.toString(),
             batchNumber: n.batchNumber || null,
             expirationDate: n.expirationDate ? new Date(n.expirationDate) : null,
+            imageUrl: storedImageUrl,
             notes: n.notes || null,
             reportedBy: effectiveUser,
             clientUuid: n.clientUuid ? n.clientUuid.trim().slice(0, 64) : null,

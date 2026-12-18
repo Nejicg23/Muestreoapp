@@ -26,6 +26,9 @@ export interface LocalCount {
   countedLoose: number;
   countedQuantity: number;
   locationScanned: string | null;
+  batchNumber?: string | null;
+  expirationDate?: string | null;
+  imageUrl?: string | null;
   countedBy: string;
   inputMethod: 'scanner' | 'manual';
   isRecount: boolean;
@@ -42,6 +45,7 @@ export interface LocalNovelty {
   quantity: number;
   batchNumber: string | null;
   expirationDate: string | null;
+  imageUrl?: string | null;
   notes: string | null;
   reportedBy: string;
   createdAt: string;
@@ -55,11 +59,36 @@ export interface SessionMeta {
   lastSyncedAt: string;
 }
 
+export type OfflineMutationType =
+  | 'quick_audit'
+  | 'shortage_add_item'
+  | 'shortage_revise_item';
+
+export interface PendingMutation {
+  id?: number;
+  clientUuid: string;
+  type: OfflineMutationType;
+  label: string;
+  payload: unknown;
+  createdAt: string;
+  synced: boolean;
+  attempts: number;
+  lastError?: string | null;
+}
+
+export interface LocalDraft {
+  key: string;
+  data: unknown;
+  updatedAt: string;
+}
+
 export class OfflineInventoryDB extends Dexie {
   items!: Table<LocalItem, string>;
   pendingCounts!: Table<LocalCount, number>;
   pendingNovelties!: Table<LocalNovelty, number>;
   sessionMeta!: Table<SessionMeta, string>;
+  pendingMutations!: Table<PendingMutation, number>;
+  drafts!: Table<LocalDraft, string>;
 
   constructor() {
     super('StockSyncOfflineDB');
@@ -69,8 +98,19 @@ export class OfflineInventoryDB extends Dexie {
       pendingNovelties: '++id, clientUuid, sessionId, itemId, synced',
       sessionMeta: 'sessionId',
     });
+    this.version(2).stores({
+      items: 'id, sessionId, sku, barcode, location',
+      pendingCounts: '++id, clientUuid, sessionId, itemId, synced',
+      pendingNovelties: '++id, clientUuid, sessionId, itemId, synced',
+      sessionMeta: 'sessionId',
+      pendingMutations: '++id, clientUuid, type, synced, createdAt',
+      drafts: 'key, updatedAt',
+    });
   }
 }
 
 // Single instance for client side execution
-export const offlineDb = typeof window !== 'undefined' ? new OfflineInventoryDB() : (null as unknown as OfflineInventoryDB);
+export const offlineDb =
+  typeof window !== 'undefined'
+    ? new OfflineInventoryDB()
+    : (null as unknown as OfflineInventoryDB);

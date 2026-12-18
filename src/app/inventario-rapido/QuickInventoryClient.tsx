@@ -58,6 +58,16 @@ import {
   parseCSVText,
   ParsedInventoryItem,
 } from '@/lib/inventory-importer';
+import {
+  enqueueOfflineMutation,
+  isLikelyNetworkError,
+  saveLocalDraft,
+  loadLocalDraft,
+  deleteLocalDraft,
+  openGlobalSyncModal,
+} from '@/lib/offline-sync-manager';
+
+const QUICK_INVENTORY_DRAFT_KEY = 'quick_inventory_draft_v1';
 
 interface SessionOption {
   id: string;
@@ -267,6 +277,63 @@ export default function QuickInventoryClient({
   }, [initialSessionId, dbItems, selectedQueue, operatorName, syncOfflineBatch]); // Dependencies
 
   const [viewImageModal, setViewImageModal] = useState<{ url: string; title: string } | null>(null);
+  const [offlineSavedReceipt, setOfflineSavedReceipt] = useState<{
+    itemCount: number;
+    savedAt: string;
+    operator: string;
+  } | null>(null);
+  const draftHydratedRef = React.useRef(false);
+
+  // Restaurar borrador offline en IndexedDB al abrir la app (evita pérdida si se cierra sin cobertura)
+  useEffect(() => {
+    let cancelled = false;
+    loadLocalDraft<{
+      selectedQueue: QuickCountItemInput[];
+      verifiedChecks: Record<string, boolean>;
+      countMode: 'reverse' | 'standard' | 'novedades';
+      countStage: 1 | 2 | 3;
+      operatorName: string;
+      auditReason: string;
+    }>(QUICK_INVENTORY_DRAFT_KEY)
+      .then((draft) => {
+        if (cancelled) return;
+        if (draft?.data && Array.isArray(draft.data.selectedQueue) && draft.data.selectedQueue.length > 0) {
+          setSelectedQueue((prev) => (prev.length === 0 ? draft.data.selectedQueue : prev));
+          if (draft.data.verifiedChecks) setVerifiedChecks(draft.data.verifiedChecks);
+          if (draft.data.countMode && !initialMode) setCountMode(draft.data.countMode);
+          if (draft.data.countStage) setCountStage(draft.data.countStage);
+          if (draft.data.operatorName) setOperatorName(draft.data.operatorName);
+          if (draft.data.auditReason) setAuditReason(draft.data.auditReason);
+        }
+      })
+      .finally(() => {
+        draftHydratedRef.current = true;
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Auto-guardar borrador local en IndexedDB con debounce de 500ms
+  useEffect(() => {
+    if (!draftHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (selectedQueue.length > 0) {
+        void saveLocalDraft(QUICK_INVENTORY_DRAFT_KEY, {
+          selectedQueue,
+          verifiedChecks,
+          countMode,
+          countStage,
+          operatorName,
+          auditReason,
+        });
+      } else {
+        void deleteLocalDraft(QUICK_INVENTORY_DRAFT_KEY);
+      }
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [selectedQueue, verifiedChecks, countMode, countStage, operatorName, auditReason]);
 
   // Comprobante final una vez asentado
   const [completedVoucher, setCompletedVoucher] = useState<{
@@ -717,7 +784,7 @@ export default function QuickInventoryClient({
     setVerifiedChecks(newChecks);
   };
 
-  // ASENTAR FORMALMENTE EL INVENTARIO RÁPIDO
+  // ASENTAR FORMALMENTE EL INVENTARIO RÁPIDO (con respaldo automático OFFLINE si no hay conexión)
   const handleSubmitQuickAudit = async () => {
     if (selectedQueue.length === 0) {
       alert('Debes agregar al menos un ítem para realizar el inventario rápido.');
@@ -728,17 +795,43 @@ export default function QuickInventoryClient({
       return;
     }
 
+    const auditPayload = {
+      sourceSessionId: activeDb?.sessionId,
+      operatorName,
+      auditDate,
+      reason: auditReason,
+      items: selectedQueue,
+    };
+
+    const queueOffline = async () => {
+      const count = selectedQueue.length;
+      await enqueueOfflineMutation(
+        'quick_audit',
+        `Inventario Rápido (${count} ítem${count === 1 ? '' : 's'})`,
+        auditPayload
+      );
+      await deleteLocalDraft(QUICK_INVENTORY_DRAFT_KEY);
+      setOfflineSavedReceipt({
+        itemCount: count,
+        savedAt: new Date().toLocaleTimeString('es-ES'),
+        operator: operatorName,
+      });
+      setSelectedQueue([]);
+      setVerifiedChecks({});
+      setCountStage(1);
+    };
+
     setIsSubmitting(true);
     try {
-      const res = await submitQuickInventoryAudit({
-        sourceSessionId: activeDb?.sessionId,
-        operatorName,
-        auditDate,
-        reason: auditReason,
-        items: selectedQueue,
-      });
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        await queueOffline();
+        return;
+      }
+
+      const res = await submitQuickInventoryAudit(auditPayload);
 
       if (res.success && res.sessionId && res.closedHash && res.summary) {
+        await deleteLocalDraft(QUICK_INVENTORY_DRAFT_KEY);
         setCompletedVoucher({
           sessionId: res.sessionId,
           shareToken: (res as any).shareToken,
@@ -749,11 +842,59 @@ export default function QuickInventoryClient({
         alert(res.error || 'Error al asentar inventario rápido');
       }
     } catch (err: any) {
-      alert(err.message || 'Error de comunicación');
+      if (isLikelyNetworkError(err)) {
+        await queueOffline();
+      } else {
+        alert(err.message || 'Error de comunicación');
+      }
     } finally {
       setIsSubmitting(false);
     }
   };
+
+  // COMPROBANTE DE GUARDADO OFFLINE
+  if (offlineSavedReceipt) {
+    return (
+      <div className="w-full max-w-xl mx-auto px-3 sm:px-6 pt-3 sm:pt-5 space-y-5 pb-24 overflow-x-hidden">
+        <div className="bg-[#141416] border border-amber-500/35 rounded-2xl p-5 sm:p-7 space-y-5 text-center">
+          <div className="w-12 h-12 rounded-xl bg-amber-500/15 text-amber-400 border border-amber-500/30 flex items-center justify-center mx-auto">
+            <CheckCircle2 className="w-7 h-7" />
+          </div>
+
+          <div>
+            <span className="px-2.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/30">
+              Guardado en Modo Offline (IndexedDB)
+            </span>
+            <h1 className="text-xl font-bold text-white mt-2">
+              Auditoría Respaldada en tu Dispositivo
+            </h1>
+            <p className="text-xs text-[#A1A1AA] mt-1.5 leading-relaxed">
+              Se almacenaron <strong className="text-white">{offlineSavedReceipt.itemCount}</strong> ítem{offlineSavedReceipt.itemCount === 1 ? '' : 's'} por{' '}
+              <strong className="text-white">{offlineSavedReceipt.operator}</strong> ({offlineSavedReceipt.savedAt}).
+              Se enviarán automáticamente al servidor en cuanto detecte conexión, o cuando pulses sincronizar.
+            </p>
+          </div>
+
+          <div className="space-y-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => openGlobalSyncModal()}
+              className="w-full py-3 px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-[#0C0C0E] font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <span>Abrir Centro de Sincronización</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOfflineSavedReceipt(null)}
+              className="w-full py-2.5 px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 font-semibold text-xs transition-colors cursor-pointer"
+            >
+              Iniciar Otro Conteo Rápido
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // VOUCHER / COMPROBANTE FINAL
   if (completedVoucher) {

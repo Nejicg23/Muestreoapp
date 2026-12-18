@@ -8,6 +8,11 @@ import {
   LocalNovelty,
 } from '@/lib/offline-database';
 import { syncOfflineBatch, SyncCountPayload, SyncNoveltyPayload } from '@/app/actions/sync';
+import {
+  notifyOfflineQueueChanged,
+  OFFLINE_QUEUE_EVENT,
+  OFFLINE_SYNC_COMPLETED_EVENT,
+} from '@/lib/offline-sync-manager';
 
 export function useInventorySync(sessionId: string) {
   const [isOnline, setIsOnline] = useState(() =>
@@ -78,6 +83,9 @@ export function useInventorySync(sessionId: string) {
         countedLoose: c.countedLoose,
         countedQuantity: c.countedQuantity,
         locationScanned: c.locationScanned,
+        batchNumber: c.batchNumber ?? null,
+        expirationDate: c.expirationDate ?? null,
+        imageUrl: c.imageUrl ?? null,
         countedBy: c.countedBy,
         inputMethod: c.inputMethod,
         isRecount: c.isRecount,
@@ -92,6 +100,7 @@ export function useInventorySync(sessionId: string) {
         quantity: n.quantity,
         batchNumber: n.batchNumber,
         expirationDate: n.expirationDate,
+        imageUrl: n.imageUrl ?? null,
         notes: n.notes,
         reportedBy: n.reportedBy,
         createdAt: n.createdAt,
@@ -120,6 +129,7 @@ export function useInventorySync(sessionId: string) {
           success: true,
           syncedCounts: (res.syncedCountsCount || 0) + (res.syncedNoveltiesCount || 0),
         });
+        notifyOfflineQueueChanged();
       } else {
         setLastSyncResult({
           time: new Date().toLocaleTimeString(),
@@ -154,17 +164,28 @@ export function useInventorySync(sessionId: string) {
       setIsOnline(false);
     };
 
+    const handleQueueSync = () => {
+      void refreshPendingStatus();
+    };
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener(OFFLINE_QUEUE_EVENT, handleQueueSync);
+    window.addEventListener(OFFLINE_SYNC_COMPLETED_EVENT, handleQueueSync);
 
-    const timer = window.setTimeout(() => {
-      void refreshPendingStatus();
-    }, 0);
+    const timer = window.setTimeout(async () => {
+      await refreshPendingStatus();
+      if (navigator.onLine) {
+        void triggerSync();
+      }
+    }, 300);
 
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener(OFFLINE_QUEUE_EVENT, handleQueueSync);
+      window.removeEventListener(OFFLINE_SYNC_COMPLETED_EVENT, handleQueueSync);
     };
   }, [triggerSync, refreshPendingStatus]);
 
@@ -187,6 +208,7 @@ export function useInventorySync(sessionId: string) {
         synced: false,
       });
       await refreshPendingStatus();
+      notifyOfflineQueueChanged();
     },
     [refreshPendingStatus]
   );
@@ -200,6 +222,7 @@ export function useInventorySync(sessionId: string) {
         synced: false,
       });
       await refreshPendingStatus();
+      notifyOfflineQueueChanged();
     },
     [refreshPendingStatus]
   );
