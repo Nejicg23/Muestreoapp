@@ -28,6 +28,7 @@ import {
   ChevronDown,
   ChevronUp,
   Check,
+  Calendar,
 } from 'lucide-react';
 import {
   type ShortageSurplusItem,
@@ -39,6 +40,8 @@ import {
   searchCatalogForShortageAction,
   addShortageSurplusItemAction,
   reviseShortageSurplusItemAction,
+  consolidateShortageSurplusItemAction,
+  addShortageSurplusNoveltyAction,
   deleteShortageSurplusItemAction,
 } from '@/app/actions/shortage-surplus';
 import { closeInventorySession } from '@/app/actions/sync';
@@ -51,6 +54,10 @@ import {
   isLikelyNetworkError,
   OFFLINE_SYNC_COMPLETED_EVENT,
 } from '@/lib/offline-sync-manager';
+import { findDuplicateShortageItem } from '@/lib/shortage-surplus-utils';
+import DuplicateShortageDialog, {
+  type DuplicateCandidatePayload,
+} from './DuplicateShortageDialog';
 
 interface ActiveSessionPayload {
   session: {
@@ -105,7 +112,22 @@ export default function ShortageSurplusClient({
   const [physicalLoose, setPhysicalLoose] = useState<number>(0);
   const [location, setLocation] = useState('');
   const [notes, setNotes] = useState('');
+  const [entryDate, setEntryDate] = useState<string>(() => {
+    const d = new Date();
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  });
   const [isAddingItem, setIsAddingItem] = useState(false);
+
+  // Diálogo de consolidación / novedad al detectar un ítem duplicado en el listado
+  const [duplicatePrompt, setDuplicatePrompt] = useState<{
+    existingItem: ShortageSurplusItem;
+    matchedBy: 'sku' | 'barcode' | 'description';
+    candidate: DuplicateCandidatePayload;
+  } | null>(null);
+  const [isResolvingDuplicate, setIsResolvingDuplicate] = useState(false);
 
   // Autocompletado opcional contra Base Madre
   const [catalogQuery, setCatalogQuery] = useState('');
@@ -345,7 +367,7 @@ export default function ShortageSurplusClient({
       setNotes('');
     };
 
-    const payload = {
+    const payload: DuplicateCandidatePayload = {
       sessionId: active.session.id,
       sku: sku.trim(),
       barcode: barcode.trim() || null,
@@ -358,7 +380,23 @@ export default function ShortageSurplusClient({
       physicalLoose: packQuantity <= 1 ? 0 : physicalLoose,
       location: location.trim() || null,
       notes: notes.trim() || null,
+      registeredAt: entryDate,
     };
+
+    // Detectar si el ítem ya existe en el listado activo para mostrar el diálogo de consolidación o novedad
+    const duplicateMatch = findDuplicateShortageItem(active.items, {
+      sku: payload.sku,
+      barcode: payload.barcode,
+      description: payload.description,
+    });
+    if (duplicateMatch) {
+      setDuplicatePrompt({
+        existingItem: duplicateMatch.item,
+        matchedBy: duplicateMatch.matchedBy,
+        candidate: payload,
+      });
+      return;
+    }
 
     setIsAddingItem(true);
     setBanner(null);
@@ -409,6 +447,179 @@ export default function ShortageSurplusClient({
       }
     } finally {
       setIsAddingItem(false);
+    }
+  };
+
+  const handleDuplicateConsolidateSum = async () => {
+    if (!active || !duplicatePrompt) return;
+    const { existingItem, candidate } = duplicatePrompt;
+    const payload = {
+      sessionId: active.session.id,
+      itemId: existingItem.id,
+      addSystemPacks: candidate.systemPacks,
+      addSystemLoose: candidate.systemLoose,
+      addPhysicalPacks: candidate.physicalPacks,
+      addPhysicalLoose: candidate.physicalLoose,
+      location: candidate.location,
+      notes: candidate.notes,
+      registeredAt: candidate.registeredAt,
+    };
+
+    const clearAfterResolve = () => {
+      setDuplicatePrompt(null);
+      setSku('');
+      setBarcode('');
+      setDescription('');
+      setPackQuantity(1);
+      setBoxCost('');
+      setSystemPacks(0);
+      setSystemLoose(0);
+      setPhysicalPacks(0);
+      setPhysicalLoose(0);
+      setLocation('');
+      setNotes('');
+    };
+
+    setIsResolvingDuplicate(true);
+    setBanner(null);
+    try {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        await enqueueOfflineMutation(
+          'shortage_consolidate_item',
+          `Consolidar duplicado: ${existingItem.description}`,
+          payload
+        );
+        clearAfterResolve();
+        setBanner({
+          type: 'ok',
+          text: `Sin conexión: consolidación de "${existingItem.description}" guardada offline para sincronizar al reconectar.`,
+        });
+        return;
+      }
+
+      const res = await consolidateShortageSurplusItemAction(payload);
+      if (res.success) {
+        await refreshSessionsAndActive(active.session.id);
+        clearAfterResolve();
+        const statusMsg =
+          res.resultStatus === 'matched'
+            ? 'quedó cuadrado en 0'
+            : res.resultStatus === 'shortage'
+            ? `faltante actualizado (${res.combinedDiff} f)`
+            : `sobrante actualizado (+${res.combinedDiff} f)`;
+        setBanner({
+          type: 'ok',
+          text: `Ítem "${existingItem.description}" consolidado correctamente: ${statusMsg}.`,
+        });
+      } else {
+        setBanner({ type: 'error', text: res.error || 'Error al consolidar ítem duplicado.' });
+      }
+    } catch (err: unknown) {
+      if (isLikelyNetworkError(err)) {
+        await enqueueOfflineMutation(
+          'shortage_consolidate_item',
+          `Consolidar duplicado: ${existingItem.description}`,
+          payload
+        );
+        clearAfterResolve();
+        setBanner({
+          type: 'ok',
+          text: `Conexión perdida: consolidación de "${existingItem.description}" respaldada offline.`,
+        });
+      } else {
+        setBanner({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Error al consolidar ítem duplicado.',
+        });
+      }
+    } finally {
+      setIsResolvingDuplicate(false);
+    }
+  };
+
+  const handleDuplicateAddAsNovelty = async (novelty: {
+    noveltyType: string;
+    quantity: number;
+    batchNumber: string | null;
+    expirationDate: string | null;
+    notes: string | null;
+  }) => {
+    if (!active || !duplicatePrompt) return;
+    const { existingItem, candidate } = duplicatePrompt;
+    const payload = {
+      sessionId: active.session.id,
+      itemId: existingItem.id,
+      noveltyType: novelty.noveltyType,
+      quantity: novelty.quantity,
+      batchNumber: novelty.batchNumber,
+      expirationDate: novelty.expirationDate,
+      notes: novelty.notes,
+      registeredAt: candidate.registeredAt,
+    };
+
+    const clearAfterResolve = () => {
+      setDuplicatePrompt(null);
+      setSku('');
+      setBarcode('');
+      setDescription('');
+      setPackQuantity(1);
+      setBoxCost('');
+      setSystemPacks(0);
+      setSystemLoose(0);
+      setPhysicalPacks(0);
+      setPhysicalLoose(0);
+      setLocation('');
+      setNotes('');
+    };
+
+    setIsResolvingDuplicate(true);
+    setBanner(null);
+    try {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        await enqueueOfflineMutation(
+          'shortage_add_novelty',
+          `Novedad: ${existingItem.description}`,
+          payload
+        );
+        clearAfterResolve();
+        setBanner({
+          type: 'ok',
+          text: `Sin conexión: novedad de "${existingItem.description}" guardada offline para sincronizar al reconectar.`,
+        });
+        return;
+      }
+
+      const res = await addShortageSurplusNoveltyAction(payload);
+      if (res.success) {
+        await refreshSessionsAndActive(active.session.id);
+        clearAfterResolve();
+        setBanner({
+          type: 'ok',
+          text: `Novedad registrada correctamente sobre "${existingItem.description}" sin duplicar el ítem.`,
+        });
+      } else {
+        setBanner({ type: 'error', text: res.error || 'Error al registrar novedad.' });
+      }
+    } catch (err: unknown) {
+      if (isLikelyNetworkError(err)) {
+        await enqueueOfflineMutation(
+          'shortage_add_novelty',
+          `Novedad: ${existingItem.description}`,
+          payload
+        );
+        clearAfterResolve();
+        setBanner({
+          type: 'ok',
+          text: `Conexión perdida: novedad de "${existingItem.description}" respaldada offline.`,
+        });
+      } else {
+        setBanner({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Error al registrar novedad.',
+        });
+      }
+    } finally {
+      setIsResolvingDuplicate(false);
     }
   };
 
@@ -576,6 +787,9 @@ export default function ShortageSurplusClient({
             ? 'SOBRANTE'
             : 'CORREGIDO / CUADRADO',
         'Impacto ($)': item.costImpact,
+        'Fecha de Ingreso': item.registeredAt
+          ? new Date(item.registeredAt).toLocaleString('es-ES')
+          : '',
         Revisiones: item.revisions.length,
         'Última Nota': item.notes || '',
         'Última Revisión': item.lastRevisedAt
@@ -1035,9 +1249,21 @@ export default function ShortageSurplusClient({
                 </div>
               </div>
 
-              {/* Ubicación, Nota y Botón Guardar */}
+              {/* Fecha de ingreso, Ubicación, Nota y Botón Guardar */}
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end text-xs">
-                <div className="sm:col-span-4">
+                <div className="sm:col-span-3">
+                  <label className="text-[11px] text-[#A1A1AA] font-semibold flex items-center gap-1 mb-1">
+                    <Calendar className="w-3 h-3 text-cyan-400" />
+                    <span>Fecha de Ingreso</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={entryDate}
+                    onChange={(e) => setEntryDate(e.target.value)}
+                    className="w-full px-3 py-2 bg-[#111113] border border-white/[0.1] rounded-xl text-white font-mono text-xs focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+                <div className="sm:col-span-3">
                   <label className="text-[11px] text-[#A1A1AA] font-semibold block mb-1">
                     Ubicación (opcional)
                   </label>
@@ -1049,7 +1275,7 @@ export default function ShortageSurplusClient({
                     className="w-full px-3 py-2 bg-[#111113] border border-white/[0.1] rounded-xl text-white text-xs focus:outline-none focus:border-cyan-400"
                   />
                 </div>
-                <div className="sm:col-span-5">
+                <div className="sm:col-span-3">
                   <label className="text-[11px] text-[#A1A1AA] font-semibold block mb-1">
                     Observación inicial (opcional)
                   </label>
@@ -1057,7 +1283,7 @@ export default function ShortageSurplusClient({
                     type="text"
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Ej: Posible despacho sin facturar, verificar mañana..."
+                    placeholder="Ej: Posible despacho sin facturar..."
                     className="w-full px-3 py-2 bg-[#111113] border border-white/[0.1] rounded-xl text-white text-xs focus:outline-none focus:border-cyan-400"
                   />
                 </div>
@@ -1243,7 +1469,13 @@ export default function ShortageSurplusClient({
                               </strong>
                             </span>
                           )}
-                          {item.lastRevisedAt && (
+                          {item.registeredAt && (
+                            <span className="text-[10px] inline-flex items-center gap-1 text-cyan-300/90 font-mono">
+                              <Calendar className="w-3 h-3" />
+                              Ingresado: {new Date(item.registeredAt).toLocaleDateString('es-ES')}
+                            </span>
+                          )}
+                          {item.lastRevisedAt && item.lastRevisedAt !== item.registeredAt && (
                             <span className="text-[10px] inline-flex items-center gap-1 text-slate-400">
                               <Clock className="w-3 h-3" />
                               Act: {new Date(item.lastRevisedAt).toLocaleString('es-ES')}
@@ -1579,6 +1811,18 @@ export default function ShortageSurplusClient({
           </div>
         );
       })()}
+      {/* Modal de Consolidación o Novedad al detectar Ítem Duplicado */}
+      {duplicatePrompt && (
+        <DuplicateShortageDialog
+          existingItem={duplicatePrompt.existingItem}
+          matchedBy={duplicatePrompt.matchedBy}
+          candidate={duplicatePrompt.candidate}
+          isSubmitting={isResolvingDuplicate}
+          onCancel={() => setDuplicatePrompt(null)}
+          onConsolidateSum={handleDuplicateConsolidateSum}
+          onAddAsNovelty={handleDuplicateAddAsNovelty}
+        />
+      )}
     </div>
   );
 }

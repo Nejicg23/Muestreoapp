@@ -19,6 +19,8 @@ import {
 import {
   addShortageSurplusItemAction,
   reviseShortageSurplusItemAction,
+  consolidateShortageSurplusItemAction,
+  addShortageSurplusNoveltyAction,
 } from '@/app/actions/shortage-surplus';
 import { isLikelyNetworkError } from '@/lib/offline-utils';
 
@@ -352,6 +354,18 @@ async function runGlobalSync(): Promise<GlobalSyncResult> {
         } else if (mut.type === 'shortage_revise_item') {
           const res = await reviseShortageSurplusItemAction(
             mut.payload as Parameters<typeof reviseShortageSurplusItemAction>[0]
+          );
+          ok = Boolean(res.success);
+          if (!ok && res.error) errMsg = res.error;
+        } else if (mut.type === 'shortage_consolidate_item') {
+          const res = await consolidateShortageSurplusItemAction(
+            mut.payload as Parameters<typeof consolidateShortageSurplusItemAction>[0]
+          );
+          ok = Boolean(res.success);
+          if (!ok && res.error) errMsg = res.error;
+        } else if (mut.type === 'shortage_add_novelty') {
+          const res = await addShortageSurplusNoveltyAction(
+            mut.payload as Parameters<typeof addShortageSurplusNoveltyAction>[0]
           );
           ok = Boolean(res.success);
           if (!ok && res.error) errMsg = res.error;

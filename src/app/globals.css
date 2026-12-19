@@ -319,6 +319,17 @@ body {
   }
   thead { background-color: #f1f5f9 !important; color: #0f172a !important; }
   tr { page-break-inside: avoid !important; }
+  .pdf-compact-table th,
+  .pdf-compact-table td {
+    padding: 1.5px 4px !important;
+    font-size: 7.8px !important;
+    line-height: 1.15 !important;
+    border: 1px solid #94a3b8 !important;
+  }
+  .pdf-compact-table thead th {
+    padding: 2.5px 4px !important;
+    font-size: 8px !important;
+  }
   .page-break { page-break-after: always !important; }
 }
 .print-only { display: none; }

@@ -167,8 +167,9 @@ export default function ReportClient({
     }
   };
 
-  // Paginación a 30 ítems por página / hoja
+  // Paginación: 30 ítems en pantalla y 40 ítems por hoja A4 en PDF
   const ITEMS_PER_PAGE = 30;
+  const PRINT_ITEMS_PER_PAGE = 40;
   const [discrepancyPage, setDiscrepancyPage] = useState(1);
   const [compliantPage, setCompliantPage] = useState(1);
   const [showCompliantSection, setShowCompliantSection] = useState(false);
@@ -233,12 +234,12 @@ export default function ReportClient({
     );
   }, [itemsList]);
 
-  // Chunks de exactamente 30 ítems por hoja para Impresión Oficial en PDF
+  // Chunks de hasta 40 ítems por hoja A4 para Impresión Oficial en PDF
   const discrepancyPrintChunks = useMemo(() => {
     if (discrepancyItems.length === 0) return [[]];
     const chunks: ConsolidatedItem[][] = [];
-    for (let i = 0; i < discrepancyItems.length; i += ITEMS_PER_PAGE) {
-      chunks.push(discrepancyItems.slice(i, i + ITEMS_PER_PAGE));
+    for (let i = 0; i < discrepancyItems.length; i += PRINT_ITEMS_PER_PAGE) {
+      chunks.push(discrepancyItems.slice(i, i + PRINT_ITEMS_PER_PAGE));
     }
     return chunks;
   }, [discrepancyItems]);
@@ -674,8 +675,8 @@ export default function ReportClient({
       <style jsx global>{`
         @media print {
           @page {
-            size: ${reportView === 'quick_a6' ? 'A6 portrait' : 'letter portrait'};
-            margin: ${reportView === 'quick_a6' ? '4mm' : '8mm'};
+            size: ${reportView === 'quick_a6' ? 'A6 portrait' : 'A4 portrait'};
+            margin: ${reportView === 'quick_a6' ? '4mm' : '5mm'};
           }
           body {
             background: white !important;
@@ -704,122 +705,99 @@ export default function ReportClient({
       `}</style>
 
       {/* ============================================================== */}
-      {/* SECCIÓN SOLO PARA IMPRESIÓN OFICIAL (ENCABEZADO DE ACTA FORMAL) */}
+      {/* SECCIÓN SOLO PARA IMPRESIÓN OFICIAL (ENCABEZADO COMPACTO A4)   */}
       {/* ============================================================== */}
       {reportView !== 'quick_a6' && (
-        <div className="print-only mb-6 border-b-2 border-slate-900 pb-4">
-          <div className="flex justify-between items-start gap-4">
-            <div>
-              <h1 className="text-xl font-bold uppercase tracking-wider text-black">
+        <div className="print-only mb-2 border-b border-slate-900 pb-1.5">
+          <div className="flex justify-between items-center gap-3">
+            <div className="min-w-0">
+              <h1 className="text-sm font-bold uppercase tracking-wide text-black leading-tight">
                 ACTA OFICIAL DE AUDITORÍA Y CONCILIACIÓN DE INVENTARIO
               </h1>
-              <p className="text-xs text-slate-600 mt-1">
-                StockSync Pro — Sistema de Control y Trazabilidad Farmacéutica (Respaldo Supabase)
-              </p>
-            </div>
-            <div className="text-right text-xs shrink-0">
-              <div>Fecha: {new Date().toLocaleDateString('es-ES')}</div>
-              <div>Hora: {new Date().toLocaleTimeString('es-ES')}</div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2 mt-4 pt-3 border-t border-slate-300 text-xs">
-            <div>
-              <strong>Sesión:</strong> {session.title}
-            </div>
-            <div>
-              <strong>Auditor Responsable:</strong> {session.createdBy}
-            </div>
-            <div>
-              <strong>Estado:</strong> {session.status === 'closed' ? 'CERRADA / SELLADA' : 'EN CURSO'}
-            </div>
-            {session.closedHash && (
-              <div className="col-span-3 font-mono text-[10px] mt-1">
-                <strong>Sello Criptográfico SHA-256:</strong> {session.closedHash}
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[8.5px] text-slate-700 mt-0.5">
+                <span><strong>Sesión:</strong> {session.title}</span>
+                <span><strong>Auditor:</strong> {session.createdBy}</span>
+                <span><strong>Estado:</strong> {session.status === 'closed' ? 'CERRADA / SELLADA' : 'EN CURSO'}</span>
+                <span><strong>Fecha:</strong> {new Date().toLocaleDateString('es-ES')} {new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}</span>
               </div>
-            )}
-          </div>
-
-          {/* LINK INTERACTIVO Y QR INCRUSTADO EN EL PDF */}
-          {publicShareUrl && (
-            <div className="mt-3 p-3 rounded-xl border-2 border-cyan-700 bg-cyan-50/60 flex items-center justify-between gap-4">
-              <div className="space-y-1 text-left">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-cyan-900">
-                  🌐 VERSIÓN INTERACTIVA EN LÍNEA (VERCEL + SUPABASE CLOUD)
+              {session.closedHash && (
+                <div className="font-mono text-[7.5px] text-slate-600 mt-0.5 truncate">
+                  <strong>SHA-256:</strong> {session.closedHash}
                 </div>
-                <p className="text-[10px] text-slate-700">
-                  Haz clic en el siguiente enlace dentro del PDF o escanea el código QR para abrir la versión detallada e interactiva en vivo:
-                </p>
-                <a
-                  href={publicShareUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-block font-mono text-[10px] font-bold text-blue-700 underline break-all"
-                >
-                  {publicShareUrl}
-                </a>
-              </div>
+              )}
+              {publicShareUrl && (
+                <div className="text-[7.5px] text-slate-700 mt-0.5 truncate">
+                  <strong className="text-cyan-900">Enlace en línea:</strong>{' '}
+                  <a
+                    href={publicShareUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono text-blue-700 underline"
+                  >
+                    {publicShareUrl}
+                  </a>
+                </div>
+              )}
+            </div>
+            {publicShareUrl && (
               <QrCode
                 value={publicShareUrl}
                 alt="QR Informe en Línea"
-                className="w-16 h-16 border border-slate-300 rounded p-0.5 bg-white shrink-0"
+                className="w-11 h-11 border border-slate-300 rounded p-0.5 bg-white shrink-0"
               />
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
       {/* ========================================================================= */}
-      {/* SECCIÓN SOLO PARA IMPRESIÓN (PDF): RESUMEN DE NOVEDADES (30 ÍTEMS POR HOJA) */}
+      {/* SECCIÓN SOLO PARA IMPRESIÓN (PDF A4): RESUMEN COMPACTO (40 ÍTEMS / HOJA)  */}
       {/* ========================================================================= */}
       {reportView === 'detailed' && (
         <div className="print-only">
           {discrepancyPrintChunks.map((chunk, pageIndex) => {
-            const startItemIdx = pageIndex * ITEMS_PER_PAGE + 1;
-            const endItemIdx = Math.min((pageIndex + 1) * ITEMS_PER_PAGE, discrepancyItems.length);
+            const startItemIdx = pageIndex * PRINT_ITEMS_PER_PAGE + 1;
+            const endItemIdx = Math.min((pageIndex + 1) * PRINT_ITEMS_PER_PAGE, discrepancyItems.length);
 
             return (
               <div
                 key={`print-discrepancy-page-${pageIndex}`}
-                className={pageIndex > 0 ? 'page-break pt-4' : 'pt-1'}
+                className={pageIndex > 0 ? 'page-break pt-1' : 'pt-0'}
               >
-                {/* Encabezado por Hoja de Impresión */}
-                <div className="border-b-2 border-slate-900 pb-2 mb-2">
-                  <div className="flex justify-between items-start gap-4">
-                    <div>
-                      <h2 className="text-sm font-semibold uppercase tracking-wider text-black">
-                        ACTA DE DISCREPANCIAS Y NOVEDADES (FALTANTES Y SOBRANTES)
+                {/* Encabezado Compacto por Hoja A4 */}
+                <div className="border-b border-slate-900 pb-1 mb-1">
+                  <div className="flex justify-between items-center gap-3">
+                    <div className="min-w-0">
+                      <h2 className="text-[10px] font-bold uppercase tracking-wide text-black leading-tight">
+                        ACTA DE DISCREPANCIAS Y NOVEDADES — {session.title}
                       </h2>
-                      <p className="text-[9.5px] text-slate-600">
-                        StockSync Pro • Conciliación Oficial de Inventario ({session.title})
-                      </p>
                     </div>
-                    <div className="text-right text-[9.5px] font-mono shrink-0">
-                      <span className="font-bold px-2 py-0.5 border border-slate-900 rounded bg-slate-100">
-                        Hoja {pageIndex + 1} de {discrepancyPrintChunks.length}
-                      </span>
-                      <div className="text-slate-500 mt-0.5">
+                    <div className="text-right text-[8px] font-mono shrink-0 flex items-center gap-2">
+                      <span className="text-slate-600">
                         {discrepancyItems.length > 0
-                          ? `Ítems ${startItemIdx} - ${endItemIdx} de ${discrepancyItems.length}`
+                          ? `Ítems ${startItemIdx}-${endItemIdx} de ${discrepancyItems.length}`
                           : '0 discrepancias'}
-                      </div>
+                      </span>
+                      <span className="font-bold px-1.5 py-0.5 border border-slate-900 rounded bg-slate-100">
+                        Hoja {pageIndex + 1}/{discrepancyPrintChunks.length} (A4)
+                      </span>
                     </div>
                   </div>
                 </div>
 
-                {/* Tabla de Discrepancias (Exactamente ~30 filas por hoja) */}
-                <table className="w-full text-[9px] border-collapse border border-slate-400">
+                {/* Tabla Compacta de Discrepancias (~40 filas por hoja A4) */}
+                <table className="pdf-compact-table w-full text-[8px] border-collapse border border-slate-400">
                   <thead>
                     <tr className="bg-slate-200 text-slate-900 font-bold">
-                      <th className="border border-slate-400 p-1 text-center w-7">#</th>
-                      <th className="border border-slate-400 p-1 text-left w-20">SKU / Ubic</th>
-                      <th className="border border-slate-400 p-1 text-left">Descripción del Producto</th>
-                      <th className="border border-slate-400 p-1 text-center w-12">Factor</th>
-                      <th className="border border-slate-400 p-1 text-right w-16">Sistema</th>
-                      <th className="border border-slate-400 p-1 text-right w-16">Físico</th>
-                      <th className="border border-slate-400 p-1 text-right w-20">Diferencia</th>
-                      <th className="border border-slate-400 p-1 text-right w-16">Impacto $</th>
-                      <th className="border border-slate-400 p-1 text-center w-16">Tipo</th>
+                      <th className="border border-slate-400 text-center w-6">#</th>
+                      <th className="border border-slate-400 text-left w-16">SKU</th>
+                      <th className="border border-slate-400 text-left">Descripción del Producto</th>
+                      <th className="border border-slate-400 text-center w-10">Fac.</th>
+                      <th className="border border-slate-400 text-right w-14">Sist.</th>
+                      <th className="border border-slate-400 text-right w-14">Fís.</th>
+                      <th className="border border-slate-400 text-right w-16">Dif.</th>
+                      <th className="border border-slate-400 text-right w-14">Impacto</th>
+                      <th className="border border-slate-400 text-center w-14">Tipo</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -827,14 +805,14 @@ export default function ReportClient({
                       <tr>
                         <td
                           colSpan={9}
-                          className="border border-slate-400 p-4 text-center text-slate-600 font-semibold text-[10px]"
+                          className="border border-slate-400 p-3 text-center text-slate-600 font-semibold text-[9px]"
                         >
                           100% CONCILIADO — No se registraron faltantes, sobrantes ni novedades.
                         </td>
                       </tr>
                     ) : (
                       chunk.map((item, itemIdx) => {
-                        const globalIdx = pageIndex * ITEMS_PER_PAGE + itemIdx + 1;
+                        const globalIdx = pageIndex * PRINT_ITEMS_PER_PAGE + itemIdx + 1;
                         const theoBreakdown = formatStockBreakdown(item.systemStock, item.packQuantity);
                         const physBreakdown = formatStockBreakdown(item.totalCounted, item.packQuantity);
                         const diffBreakdown = formatStockBreakdown(
@@ -844,44 +822,44 @@ export default function ReportClient({
 
                         return (
                           <tr key={item.id} className="border-b border-slate-300">
-                            <td className="border border-slate-400 p-0.5 text-center font-mono font-bold text-slate-700">
+                            <td className="border border-slate-400 text-center font-mono font-bold text-slate-700">
                               {globalIdx}
                             </td>
-                            <td className="border border-slate-400 p-0.5 font-mono text-slate-900 leading-tight">
-                              <div className="font-bold">{item.sku}</div>
-                              {item.location && (
-                                <div className="text-[7.5px] text-slate-500">{item.location}</div>
-                              )}
+                            <td className="border border-slate-400 font-mono text-slate-900 whitespace-nowrap">
+                              <span className="font-bold">{item.sku}</span>
                             </td>
-                            <td className="border border-slate-400 p-0.5 text-slate-900 leading-tight">
-                              <div className="font-semibold truncate max-w-[230px]">{item.description}</div>
-                              {(item.batchNumber || item.expirationDate) && (
-                                <div className="text-[7.5px] text-slate-500 font-mono">
-                                  {item.batchNumber && <span>Lote: {item.batchNumber} </span>}
-                                  {item.expirationDate && (
-                                    <span>
-                                      Vence: {new Date(item.expirationDate).toLocaleDateString('es-ES')}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
+                            <td className="border border-slate-400 text-slate-900">
+                              <div className="truncate max-w-[235px]">
+                                <span className="font-semibold">{item.description}</span>
+                                {item.location && (
+                                  <span className="text-[7px] text-slate-500"> [{item.location}]</span>
+                                )}
+                                {item.batchNumber && (
+                                  <span className="text-[7px] text-slate-500 font-mono"> L:{item.batchNumber}</span>
+                                )}
+                                {item.expirationDate && (
+                                  <span className="text-[7px] text-slate-500 font-mono">
+                                    {' '}V:{new Date(item.expirationDate).toLocaleDateString('es-ES')}
+                                  </span>
+                                )}
+                              </div>
                             </td>
-                            <td className="border border-slate-400 p-0.5 text-center font-mono text-slate-700">
+                            <td className="border border-slate-400 text-center font-mono text-slate-700 whitespace-nowrap">
                               1x{item.packQuantity}
                             </td>
-                            <td className="border border-slate-400 p-0.5 text-right font-mono text-slate-900">
+                            <td className="border border-slate-400 text-right font-mono text-slate-900 whitespace-nowrap">
                               {theoBreakdown.formatted}
                             </td>
-                            <td className="border border-slate-400 p-0.5 text-right font-mono font-bold text-slate-900">
+                            <td className="border border-slate-400 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
                               {physBreakdown.formatted}
                             </td>
-                            <td className="border border-slate-400 p-0.5 text-right font-mono font-bold">
+                            <td className="border border-slate-400 text-right font-mono font-bold whitespace-nowrap">
                               <span className={item.difference < 0 ? 'text-red-700' : 'text-blue-700'}>
                                 {item.difference > 0 ? '+' : '-'}
                                 {diffBreakdown.formatted}
                               </span>
                             </td>
-                            <td className="border border-slate-400 p-0.5 text-right font-mono font-bold">
+                            <td className="border border-slate-400 text-right font-mono font-bold whitespace-nowrap">
                               {item.costImpact === 0 ? (
                                 '$0.00'
                               ) : item.costImpact > 0 ? (
@@ -892,18 +870,18 @@ export default function ReportClient({
                                 </span>
                               )}
                             </td>
-                            <td className="border border-slate-400 p-0.5 text-center font-bold text-[8px]">
+                            <td className="border border-slate-400 text-center font-bold text-[7px] whitespace-nowrap">
                               {item.status === 'shortage' && (
-                                <span className="text-red-700 uppercase">Faltante</span>
+                                <span className="text-red-700 uppercase">Falt.</span>
                               )}
                               {item.status === 'surplus' && (
-                                <span className="text-blue-700 uppercase">Sobrante</span>
+                                <span className="text-blue-700 uppercase">Sobr.</span>
                               )}
                               {item.hasNovelties && (
-                                <span className="text-amber-700 uppercase">Novedad</span>
+                                <span className="text-amber-700 uppercase"> Nov.</span>
                               )}
                               {item.requiresRecount && (
-                                <span className="text-purple-700 uppercase">Reconteo</span>
+                                <span className="text-purple-700 uppercase"> Rec.</span>
                               )}
                             </td>
                           </tr>
@@ -913,9 +891,9 @@ export default function ReportClient({
                   </tbody>
                 </table>
 
-                {/* Subtotales en la última hoja de discrepancias */}
+                {/* Subtotales compactos en la última hoja de discrepancias */}
                 {pageIndex === discrepancyPrintChunks.length - 1 && (
-                  <div className="mt-2.5 p-2 border border-slate-400 bg-slate-50 text-[9.5px] grid grid-cols-4 gap-2 text-center">
+                  <div className="mt-1.5 p-1.5 border border-slate-400 bg-slate-50 text-[8.5px] grid grid-cols-4 gap-2 text-center">
                     <div>
                       <span className="block text-slate-500 font-medium">Total Faltantes:</span>
                       <strong className="text-red-700 font-mono font-bold">

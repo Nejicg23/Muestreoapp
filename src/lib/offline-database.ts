@@ -62,7 +62,9 @@ export interface SessionMeta {
 export type OfflineMutationType =
   | 'quick_audit'
   | 'shortage_add_item'
-  | 'shortage_revise_item';
+  | 'shortage_revise_item'
+  | 'shortage_consolidate_item'
+  | 'shortage_add_novelty';
 
 export interface PendingMutation {
   id?: number;

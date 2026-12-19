@@ -5,6 +5,7 @@ import {
   inventorySessions,
   inventoryItems,
   inventoryCounts,
+  inventoryNovelties,
   masterProducts,
 } from '@/db/schema';
 import { eq, desc, ilike, or, and, sql } from 'drizzle-orm';
@@ -14,6 +15,10 @@ import { ensureSchemaUpToDate } from '@/db/ensure-schema';
 import { loadSessionDetailsInternal } from '@/lib/session-data';
 import { logLegalModification } from '@/lib/audit';
 import { formatStockBreakdown, type ConsolidatedItem, type InventorySummary } from '@/lib/inventory-consolidator';
+import {
+  computeShortageConsolidation,
+  parseEntryDate,
+} from '@/lib/shortage-surplus-utils';
 
 const SHORTAGE_SESSION_PREFIX = '[Faltantes/Sobrantes]';
 
@@ -32,6 +37,7 @@ export interface RevisionEntry {
 export interface ShortageSurplusItem extends ConsolidatedItem {
   notes: string | null;
   revisions: RevisionEntry[];
+  registeredAt: string;
   lastRevisedAt: string | null;
 }
 
@@ -212,11 +218,18 @@ export async function loadShortageSurplusSessionAction(sessionId: string): Promi
         : [];
       const notes = typeof meta.notes === 'string' ? meta.notes : null;
       const lastRevisedAt = typeof meta.lastRevisedAt === 'string' ? meta.lastRevisedAt : null;
+      const registeredAt =
+        typeof meta.registeredAt === 'string'
+          ? meta.registeredAt
+          : raw?.createdAt
+          ? raw.createdAt.toISOString()
+          : details.data.session.createdAt.toISOString();
 
       return {
         ...c,
         notes,
         revisions,
+        registeredAt,
         lastRevisedAt,
       };
     });
@@ -317,6 +330,7 @@ export async function addShortageSurplusItemAction(payload: {
   physicalLoose: number;
   location?: string | null;
   notes?: string | null;
+  registeredAt?: string | null;
 }): Promise<{ success: boolean; error?: string }> {
   try {
     const auth = await requireServerAuth();
@@ -359,7 +373,8 @@ export async function addShortageSurplusItemAction(payload: {
     const effectiveUser = auth.user.fullName || auth.user.username;
     const normalizedPhys = formatStockBreakdown(physicalTotal, factor);
 
-    const nowIso = new Date().toISOString();
+    const entryDate = parseEntryDate(payload.registeredAt);
+    const entryIso = entryDate.toISOString();
 
     const insertedItem = await db.transaction(async (tx) => {
       const [item] = await tx
@@ -376,10 +391,12 @@ export async function addShortageSurplusItemAction(payload: {
           unitCostCalculated: unitCost.toFixed(4),
           location: payload.location?.trim() || null,
           requiresRecount: Math.abs(diff) > 0.0001,
+          createdAt: entryDate,
           rawMetadata: {
             source: 'shortage_surplus',
             notes: payload.notes?.trim() || null,
-            lastRevisedAt: nowIso,
+            registeredAt: entryIso,
+            lastRevisedAt: entryIso,
             revisions: [],
           },
         })
@@ -397,6 +414,7 @@ export async function addShortageSurplusItemAction(payload: {
         countedBy: effectiveUser,
         inputMethod: 'manual',
         isRecount: false,
+        countedAt: entryDate,
       });
 
       return item;
@@ -627,6 +645,297 @@ export async function deleteShortageSurplusItemAction(payload: {
     return {
       success: false,
       error: err instanceof Error ? err.message : 'Error al eliminar ítem',
+    };
+  }
+}
+
+/**
+ * Consolida un ítem duplicado sumando/restando algebraicamente las cantidades ingresadas
+ * sobre el registro ya existente en la sesión persistente de Faltantes y Sobrantes.
+ */
+export async function consolidateShortageSurplusItemAction(payload: {
+  sessionId: string;
+  itemId: string;
+  addSystemPacks: number;
+  addSystemLoose: number;
+  addPhysicalPacks: number;
+  addPhysicalLoose: number;
+  location?: string | null;
+  notes?: string | null;
+  registeredAt?: string | null;
+}): Promise<{
+  success: boolean;
+  combinedDiff?: number;
+  resultStatus?: 'shortage' | 'surplus' | 'matched';
+  error?: string;
+}> {
+  try {
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
+      return { success: false, error: auth.error };
+    }
+    await ensureSchemaUpToDate();
+
+    const [session] = await db
+      .select({ id: inventorySessions.id, status: inventorySessions.status })
+      .from(inventorySessions)
+      .where(eq(inventorySessions.id, payload.sessionId))
+      .limit(1);
+
+    if (!session) {
+      return { success: false, error: 'Sesión no encontrada.' };
+    }
+    if (session.status === 'closed') {
+      return { success: false, error: 'La sesión está cerrada y sellada. No se permiten modificaciones.' };
+    }
+
+    const [item] = await db
+      .select()
+      .from(inventoryItems)
+      .where(and(eq(inventoryItems.id, payload.itemId), eq(inventoryItems.sessionId, payload.sessionId)))
+      .limit(1);
+
+    if (!item) {
+      return { success: false, error: 'Ítem no encontrado en esta sesión.' };
+    }
+
+    const details = await loadSessionDetailsInternal(payload.sessionId);
+    const prevConsolidated = details.success
+      ? details.data.consolidated.find((c) => c.id === payload.itemId)
+      : undefined;
+
+    const factor = Math.max(1, item.packQuantity || 1);
+    const addSysPacks = Math.max(0, Number(payload.addSystemPacks) || 0);
+    const addSysLoose = factor <= 1 ? 0 : Math.max(0, Number(payload.addSystemLoose) || 0);
+    const addPhyPacks = Math.max(0, Number(payload.addPhysicalPacks) || 0);
+    const addPhyLoose = factor <= 1 ? 0 : Math.max(0, Number(payload.addPhysicalLoose) || 0);
+
+    const incomingSystem = Number((addSysPacks * factor + addSysLoose).toFixed(2));
+    const incomingPhysical = Number((addPhyPacks * factor + addPhyLoose).toFixed(2));
+
+    const prevSystem = Number(item.systemStock) || 0;
+    const prevPhysical = prevConsolidated ? prevConsolidated.totalCounted : 0;
+
+    const calc = computeShortageConsolidation(
+      { systemStock: prevSystem, physicalCount: prevPhysical },
+      { systemTotal: incomingSystem, physicalTotal: incomingPhysical }
+    );
+
+    const effectiveUser = auth.user.fullName || auth.user.username;
+    const entryDate = parseEntryDate(payload.registeredAt);
+    const entryIso = entryDate.toISOString();
+
+    const effectLabel =
+      calc.effect === 'reconciled'
+        ? 'Consolidación duplicado: diferencia compensada a 0'
+        : calc.effect === 'reduced'
+        ? 'Consolidación duplicado: resta/compensa diferencia previa'
+        : calc.effect === 'increased'
+        ? 'Consolidación duplicado: suma a la diferencia previa'
+        : calc.effect === 'flipped'
+        ? 'Consolidación duplicado: invierte signo de diferencia'
+        : 'Consolidación duplicado registrada';
+
+    const noteText = payload.notes?.trim()
+      ? `${effectLabel} — ${payload.notes.trim()}`
+      : effectLabel;
+
+    const prevMeta = (item.rawMetadata && typeof item.rawMetadata === 'object'
+      ? item.rawMetadata
+      : {}) as Record<string, unknown>;
+    const prevRevisions = Array.isArray(prevMeta.revisions)
+      ? (prevMeta.revisions as RevisionEntry[])
+      : [];
+
+    const newRevision: RevisionEntry = {
+      timestamp: entryIso,
+      revisedBy: effectiveUser,
+      previousSystem: calc.previousSystem,
+      previousPhysical: calc.previousPhysical,
+      previousDiff: calc.previousDiff,
+      newSystem: calc.combinedSystem,
+      newPhysical: calc.combinedPhysical,
+      newDiff: calc.combinedDiff,
+      notes: noteText,
+    };
+
+    const normalizedPhys = formatStockBreakdown(calc.combinedPhysical, factor);
+    const resolvedLocation = payload.location?.trim() || item.location || null;
+
+    await db.transaction(async (tx) => {
+      await tx
+        .update(inventoryItems)
+        .set({
+          systemStock: calc.combinedSystem.toString(),
+          location: resolvedLocation,
+          requiresRecount: Math.abs(calc.combinedDiff) > 0.0001,
+          rawMetadata: {
+            ...prevMeta,
+            source: 'shortage_surplus',
+            registeredAt:
+              typeof prevMeta.registeredAt === 'string'
+                ? prevMeta.registeredAt
+                : item.createdAt.toISOString(),
+            notes: noteText,
+            lastRevisedAt: entryIso,
+            revisions: [newRevision, ...prevRevisions].slice(0, 30),
+          },
+        })
+        .where(and(eq(inventoryItems.id, item.id), eq(inventoryItems.sessionId, payload.sessionId)));
+
+      await tx.insert(inventoryCounts).values({
+        sessionId: payload.sessionId,
+        itemId: item.id,
+        inputQuantity: calc.combinedPhysical.toString(),
+        inputUnit: 'unit',
+        countedPacks: normalizedPhys.packs,
+        countedLoose: normalizedPhys.loose.toString(),
+        countedQuantity: calc.combinedPhysical.toString(),
+        locationScanned: resolvedLocation,
+        countedBy: effectiveUser,
+        inputMethod: 'manual',
+        isRecount: true,
+        recountAuthorizedBy: effectiveUser,
+        countedAt: entryDate,
+      });
+    });
+
+    await logLegalModification({
+      sessionId: payload.sessionId,
+      userId: effectiveUser,
+      userRole: auth.user.role,
+      actionType: 'recount_adjustment',
+      entityType: 'inventory_items',
+      entityId: item.id,
+      itemSku: item.sku,
+      itemDescription: item.description,
+      previousValue: {
+        systemStock: calc.previousSystem,
+        physicalCount: calc.previousPhysical,
+        diff: calc.previousDiff,
+      },
+      newValue: {
+        systemStock: calc.combinedSystem,
+        physicalCount: calc.combinedPhysical,
+        diff: calc.combinedDiff,
+        incomingSystem,
+        incomingPhysical,
+        incomingDiff: calc.incomingDiff,
+        effect: calc.effect,
+      },
+      reason: noteText,
+    });
+
+    revalidatePath('/faltantes-sobrantes');
+    revalidatePath(`/sesion/${payload.sessionId}/reporte`);
+
+    return {
+      success: true,
+      combinedDiff: calc.combinedDiff,
+      resultStatus: calc.resultStatus,
+    };
+  } catch (err: unknown) {
+    console.error('Error al consolidar ítem duplicado:', err);
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Error al consolidar ítem duplicado',
+    };
+  }
+}
+
+/**
+ * Registra una novedad vinculada a un ítem ya existente dentro de la sesión
+ * (opción "Añadir como novedad" del diálogo de duplicados).
+ */
+export async function addShortageSurplusNoveltyAction(payload: {
+  sessionId: string;
+  itemId: string;
+  noveltyType: string;
+  quantity: number;
+  batchNumber?: string | null;
+  expirationDate?: string | null;
+  notes?: string | null;
+  registeredAt?: string | null;
+}): Promise<{ success: boolean; error?: string }> {
+  try {
+    const auth = await requireServerAuth();
+    if (!auth.ok) {
+      return { success: false, error: auth.error };
+    }
+    await ensureSchemaUpToDate();
+
+    const [session] = await db
+      .select({ id: inventorySessions.id, status: inventorySessions.status })
+      .from(inventorySessions)
+      .where(eq(inventorySessions.id, payload.sessionId))
+      .limit(1);
+
+    if (!session) {
+      return { success: false, error: 'Sesión no encontrada.' };
+    }
+    if (session.status === 'closed') {
+      return { success: false, error: 'La sesión está cerrada y sellada. No se permiten novedades nuevas.' };
+    }
+
+    const [item] = await db
+      .select()
+      .from(inventoryItems)
+      .where(and(eq(inventoryItems.id, payload.itemId), eq(inventoryItems.sessionId, payload.sessionId)))
+      .limit(1);
+
+    if (!item) {
+      return { success: false, error: 'Ítem no encontrado en esta sesión.' };
+    }
+
+    const safeQty = Math.max(0.01, Number(payload.quantity) || 1);
+    const effectiveUser = auth.user.fullName || auth.user.username;
+    const entryDate = parseEntryDate(payload.registeredAt);
+    const cleanType = payload.noveltyType?.trim() || 'novedad_fisica';
+    const cleanNotes = payload.notes?.trim() || 'Novedad añadida desde Faltantes/Sobrantes';
+
+    const [inserted] = await db
+      .insert(inventoryNovelties)
+      .values({
+        sessionId: payload.sessionId,
+        itemId: item.id,
+        noveltyType: cleanType,
+        quantity: safeQty.toString(),
+        batchNumber: payload.batchNumber?.trim() || null,
+        expirationDate: payload.expirationDate ? new Date(payload.expirationDate) : null,
+        notes: cleanNotes,
+        reportedBy: effectiveUser,
+        createdAt: entryDate,
+      })
+      .returning();
+
+    await logLegalModification({
+      sessionId: payload.sessionId,
+      userId: effectiveUser,
+      userRole: auth.user.role,
+      actionType: 'novelty_reported',
+      entityType: 'inventory_novelties',
+      entityId: inserted.id,
+      itemSku: item.sku,
+      itemDescription: item.description,
+      previousValue: null,
+      newValue: {
+        noveltyType: cleanType,
+        quantity: safeQty,
+        notes: cleanNotes,
+        registeredAt: entryDate.toISOString(),
+      },
+      reason: `Novedad sobre ítem existente (${cleanType}): ${cleanNotes}`,
+    });
+
+    revalidatePath('/faltantes-sobrantes');
+    revalidatePath(`/sesion/${payload.sessionId}/reporte`);
+
+    return { success: true };
+  } catch (err: unknown) {
+    console.error('Error al registrar novedad sobre ítem duplicado:', err);
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Error al registrar novedad',
     };
   }
 }
